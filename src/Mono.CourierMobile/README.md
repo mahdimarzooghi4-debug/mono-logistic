@@ -54,3 +54,7 @@ npm run dev
 - مسیریابی با `geo:` به اپ نقشهٔ نصب‌شده واگذار می‌شود.
 - اشتراک GPS فقط پس از اقدام پیک، در مأموریت فعال و وقتی صفحه نمایان است کار می‌کند؛ هر ۱۵ ثانیه حداکثر یک به‌روزرسانی فرستاده می‌شود. رفتن به پس‌زمینه ارسال را متوقف می‌کند اما آخرین نقطه را نگه می‌دارد تا بازگشت از مسیریاب جای پیک خالی نشود.
 - API موقعیت فقط آخرین نقطه را نگه می‌دارد و تاریخچهٔ مسیر نمی‌سازد. با توقف صریح اشتراک، پایان مأموریت یا خروج دستی، پاک‌سازی سمت سرور درخواست می‌شود؛ در قطع اتصال، پاک‌شدن تضمین نمی‌شود. مصرف‌کنندهٔ آینده باید موقعیت منقضی را بر اساس `observed_at` نمایش ندهد.
+
+## Figma preview (isolated demo)
+
+Use `/?demo=1` for the Figma courier prototype. It uses synthetic, local-only data and never connects to the courier API; do not use it to dispatch, report incidents, or perform financial actions. The default route remains the API-backed courier application. Demo and operational styles are loaded separately.

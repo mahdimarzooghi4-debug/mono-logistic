@@ -1,11 +1,22 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
-import App from './App'
-import './styles.css'
 
-ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode><App /></React.StrictMode>)
+const demo = new URLSearchParams(window.location.search).get('demo') === '1'
+const root = ReactDOM.createRoot(document.getElementById('root')!)
 
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+async function start() {
+  if (demo) {
+    const [{ default: DemoApp }] = await Promise.all([import('./DemoApp'), import('./demo-styles.css')])
+    root.render(<React.StrictMode><div role="note" style={{ background: '#fff4d8', color: '#624819', padding: '8px', textAlign: 'center', fontSize: '12px' }} dir="rtl">فقط پیش‌نمایش فیگما · داده‌ها و عملیات نمایشی هستند؛ اتصال API وجود ندارد.</div><DemoApp /></React.StrictMode>)
+    return
+  }
+  const [{ default: App }] = await Promise.all([import('./App'), import('./styles.css')])
+  root.render(<React.StrictMode><App /></React.StrictMode>)
+}
+
+void start()
+
+if (!demo && import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     void navigator.serviceWorker.register('/sw.js').catch(error => {
       console.error('Mono Courier service worker registration failed', error)
