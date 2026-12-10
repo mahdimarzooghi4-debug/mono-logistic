@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import DemoMode from './DemoMode'
 import PolicyWorkbench from './PolicyWorkbench'
 import OnboardingWorkbench from './OnboardingWorkbench'
 import CustomersDemoWorkbench from './CustomersDemoWorkbench'
@@ -202,7 +203,7 @@ async function readError(response: Response) {
   }
 }
 
-export default function App() {
+function OperationsConsole() {
   const [viewMode, setViewMode] = useState<'overview' | 'dispatch' | 'missions' | 'routes' | 'audit' | 'couriers' | 'vehicles' | 'zones' | 'finance' | 'sla' | 'presence' | 'issues' | 'workers' | 'webhooks' | 'policies' | 'onboarding' | 'admissions'>('overview')
   const [supportDemoTab, setSupportDemoTab] = useState<'sla' | 'cases'>('sla')
   const [policyReloadKey, setPolicyReloadKey] = useState(0)
@@ -1499,4 +1500,10 @@ export default function App() {
       </>}</section></div>}
     </div>
   )
+}
+
+// Preserve the earlier, clearly marked synthetic preview while the Figma preview remains ?demo=1.
+export default function App() {
+  const legacyDemo = new URLSearchParams(window.location.search).get('demo') === 'legacy'
+  return legacyDemo ? <DemoMode /> : <OperationsConsole />
 }
