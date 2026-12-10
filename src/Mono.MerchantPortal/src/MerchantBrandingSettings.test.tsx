@@ -38,6 +38,7 @@ describe('merchant brand preview', () => {
     await user.click(screen.getByRole('tab', { name: 'اعلان‌ها' }))
     expect(screen.getByRole('heading', { name: 'کانال‌های اعلان' })).toBeInTheDocument()
     await user.click(screen.getByRole('tab', { name: 'یکپارچه‌سازی' }))
-    expect(screen.getByRole('heading', { name: 'سلامت Webhook' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'سلامت Endpoint' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'تحویل‌های اخیر Webhook' })).toBeInTheDocument()
   })
 })
