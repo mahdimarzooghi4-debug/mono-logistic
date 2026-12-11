@@ -486,6 +486,49 @@
           }
         }
       }
+    },
+    "/v1/missions/{missionId}/courier-location": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/MissionId"
+        }
+      ],
+      "get": {
+        "operationId": "getMissionCourierLocation",
+        "summary": "Read a fresh current courier position for a customer-owned active assigned Mission",
+        "description": "Requires delivery-requests.read. The server requires an accepted courier offer and a Mission in COURIER_ASSIGNED, ARRIVED_PICKUP, HANDED_TO_COURIER, PICKED_UP, IN_TRANSIT or ARRIVED_DROPOFF. The observation must be strictly newer than server time minus 60 seconds and not in the future. No courier identity or route history is returned. Unavailable, unassigned, terminal, stale, future-dated, missing and foreign-customer positions all produce the same 404 response.",
+        "responses": {
+          "200": {
+            "description": "Minimal current position",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerCourierCurrentLocation"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "COURIER_LOCATION_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1391,6 +1434,40 @@
           "name",
           "status"
         ]
+      },
+      "CustomerCourierCurrentLocation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "latitude",
+          "longitude",
+          "observed_at"
+        ],
+        "properties": {
+          "latitude": {
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "longitude": {
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "accuracy_meters": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Accuracy in meters when available; may be null or omitted."
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Timestamp of the current observation, not the response time."
+          }
+        }
       }
     },
     "responses": {
