@@ -33,7 +33,7 @@ jobs:
         run: npm ci
         working-directory: src/Mono.CourierMobile
       - name: Test courier mobile flows
-        run: npm test && node --test service-worker.test.mjs
+        run: npm test && node --test service-worker.checks.mjs
         working-directory: src/Mono.CourierMobile
       - name: Build courier mobile app
         run: npm run build
