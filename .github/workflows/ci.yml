@@ -105,6 +105,24 @@ jobs:
           trap 'docker rm -f mono-container-stage-smoke >/dev/null 2>&1 || true' EXIT
           for attempt in $(seq 1 60); do
             if MONO_STAGE_BASE_URL=http://127.0.0.1:10000 tools/stage-smoke.sh; then
+              base=http://127.0.0.1:10000
+              merchant_html="$(curl --fail --silent --show-error --max-time 10 "$base/merchant/")"
+              grep -q '<title>پنل کسب‌وکار | مونو</title>' <<<"$merchant_html"
+              grep -q 'dir="rtl"' <<<"$merchant_html"
+              asset="$(sed -nE 's/.*src="(\/merchant\/assets\/[a-zA-Z0-9._-]+\.js)".*/\1/p' <<<"$merchant_html" | head -n1)"
+              test -n "$asset"
+              curl --fail --silent --show-error --max-time 10 --output /dev/null "$base$asset"
+              curl --fail --silent --show-error --max-time 10 --output /dev/null \
+                --write-out '%{content_type}' "$base$asset" | grep -Eq '^(text|application)/javascript'
+              mobile_html="$(curl --fail --silent --show-error --max-time 10 "$base/merchant/mobile/")"
+              mobile_asset="$(sed -nE 's#.*src="\./(assets/[a-zA-Z0-9._-]+\.js)".*#\1#p' <<<"$mobile_html" | head -n1)"
+              test -n "$mobile_asset"
+              curl --fail --silent --show-error --max-time 10 --output /dev/null "$base/merchant/mobile/$mobile_asset"
+              test "$(curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{redirect_url}' "$base/merchant")" = "$base/merchant/"
+              test "$(curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' "$base/merchant/src/main.tsx")" = '404'
+              test "$(curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' "$base/v1/branches")" = '401'
+              test "$(curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' "$base/merchant/v1/branches")" = '404'
+              echo "PASS: same-origin merchant shell and built JS; anonymous branch API remains denied"
               exit 0
             fi
             sleep 1
