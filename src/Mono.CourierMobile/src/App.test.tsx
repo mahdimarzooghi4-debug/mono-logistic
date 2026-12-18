@@ -9,16 +9,16 @@ vi.mock('maplibre-gl', () => ({
   setWorkerUrl: vi.fn(),
 }))
 
-const offer = { offer_id: 'ofr_123', mission_id: 'mis_123', courier_id: 'cur_123', zone_id: 'zone_1', status: 'OFFERED', created_at: '2026-10-25T10:00:00Z', updated_at: '2026-10-25T10:00:00Z', expires_at: '2026-10-25T10:05:00Z' }
+const offer = { offer_id: 'mco_11111111111111111111111111111111', mission_id: 'mis_22222222222222222222222222222222', courier_id: 'crr_33333333333333333333333333333333', zone_id: 'zone_1', status: 'OFFERED', created_at: '2026-10-25T10:00:00Z', updated_at: '2026-10-25T10:00:00Z', expires_at: '2026-10-25T10:05:00Z' }
 const route = { offer_id: offer.offer_id, mission_id: offer.mission_id, expires_at: offer.expires_at, coordinates_status: 'COMPLETE', pickup: { location_id: 'loc_pickup', coordinate: { latitude: 35.7, longitude: 51.4 } }, dropoff: { location_id: 'loc_dropoff', coordinate: { latitude: 35.71, longitude: 51.42 } } }
 const originalGeolocation = Object.getOwnPropertyDescriptor(navigator, 'geolocation')
-function connectedApi(routeContext: unknown = route) {
+function connectedApi(routeContext: unknown = route, offered = offer) {
   let responded = false
   let activeMission: Record<string, unknown> | null = null
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
-    if (url === '/courier/v1/session') return new Response(JSON.stringify({ courier_id: 'cur_123', identity_domain: 'mono' }), { status: 200 })
-    if (url === '/courier/v1/mission-offers') return new Response(JSON.stringify(responded ? [] : [offer]), { status: 200 })
+    if (url === '/courier/v1/session') return new Response(JSON.stringify({ courier_id: 'crr_33333333333333333333333333333333', identity_domain: 'courier' }), { status: 200 })
+    if (url === '/courier/v1/mission-offers') return new Response(JSON.stringify(responded ? [] : [offered]), { status: 200 })
     if (url === '/courier/v1/missions/active') return new Response(JSON.stringify({ mission: activeMission }), { status: 200 })
     if (url === '/courier/v1/location' && init?.method === 'POST') return new Response(JSON.stringify({ applied: true }), { status: 200 })
     if (url === '/courier/v1/location' && init?.method === 'DELETE') return new Response(null, { status: 204 })
@@ -50,7 +50,7 @@ describe('Courier offer mobile', () => {
   it('does not show invented offer details before connection', () => {
     render(<App />)
     expect(screen.getByRole('heading', { name: 'آمادهٔ دریافت مأموریت' })).toBeInTheDocument()
-    expect(screen.queryByText('mis_123')).not.toBeInTheDocument()
+    expect(screen.queryByText('mis_22222222222222222222222222222222')).not.toBeInTheDocument()
   })
 
   it('loads offer and private route context from the API', async () => {
@@ -58,7 +58,7 @@ describe('Courier offer mobile', () => {
     const fetchMock = connectedApi()
     const user = userEvent.setup(); render(<App />); await connect(user)
     expect(await screen.findByRole('heading', { name: 'پیشنهاد جدید' })).toBeInTheDocument()
-    expect(screen.getByText('mis_123')).toBeInTheDocument()
+    expect(screen.getByText('mis_22222222222222222222222222222222')).toBeInTheDocument()
     expect(screen.getByText('نقطهٔ دریافت مرسوله')).toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledWith(`/courier/v1/mission-offers/${offer.offer_id}/route-context`, expect.objectContaining({ cache: 'no-store' }))
   })
@@ -68,6 +68,28 @@ describe('Courier offer mobile', () => {
     const user = userEvent.setup(); render(<App />); await connect(user)
     expect(await screen.findByText(/مختصات مبدأ یا مقصد هنوز آماده نیست/)).toBeInTheDocument()
     expect(screen.queryByText('نقطهٔ دریافت مرسوله')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { ...route, mission_id: 'mis_44444444444444444444444444444444' },
+    { ...route, offer_id: 'mco_55555555555555555555555555555555' },
+    { ...route, expires_at: '2026-10-25T10:06:00Z' },
+  ])('does not expose offer actions for a mismatched route context', async (context) => {
+    const fetchMock = connectedApi(context)
+    const user = userEvent.setup(); render(<App />); await connect(user)
+    expect(await screen.findByText(/مسیر دریافت‌شده/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'قبول مأموریت' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'رد پیشنهاد' })).not.toBeInTheDocument()
+    expect(screen.queryByText('mis_22222222222222222222222222222222')).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+  })
+
+  it('does not fetch a route for an offer outside the authenticated courier', async () => {
+    const fetchMock = connectedApi(route, { ...offer, courier_id: 'crr_66666666666666666666666666666666' })
+    const user = userEvent.setup(); render(<App />); await connect(user)
+    expect(await screen.findByText(/مسیر دریافت‌شده/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'قبول مأموریت' })).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/route-context'))).toBe(false)
   })
 
   it('accepts an offer with an idempotency key and refreshes offers', async () => {

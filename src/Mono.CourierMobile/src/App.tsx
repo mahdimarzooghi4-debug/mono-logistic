@@ -3,7 +3,7 @@ import type { FormEvent } from 'react'
 const RouteMap = lazy(() => import('./RouteMap'))
 
 type Coordinate = { latitude: number; longitude: number } | null
-type Offer = { offer_id: string; mission_id: string; status: string; created_at: string; expires_at: string }
+type Offer = { offer_id: string; mission_id: string; courier_id: string; status: string; created_at: string; expires_at: string }
 type OfferPage = Offer[] | { items?: Offer[]; offers?: Offer[] }
 type RoutePoint = { location_id: string; coordinate: Coordinate }
 type RouteContext = { offer_id: string; mission_id: string; expires_at: string; coordinates_status: string; pickup: RoutePoint; dropoff: RoutePoint }
@@ -43,6 +43,19 @@ async function api<T>(path: string, token: string, init?: RequestInit): Promise<
 function validCoordinate(value: Coordinate): value is NonNullable<Coordinate> {
   return !!value && Number.isFinite(value.latitude) && value.latitude >= -90 && value.latitude <= 90 && Number.isFinite(value.longitude) && value.longitude >= -180 && value.longitude <= 180
 }
+function isRoutePoint(value: RoutePoint | null | undefined): value is RoutePoint {
+  return !!value && typeof value.location_id === 'string' && value.location_id.length > 0
+    && (value.coordinate === null || validCoordinate(value.coordinate))
+}
+function hasRoutePoints(value: Pick<RouteContext, 'coordinates_status' | 'pickup' | 'dropoff'>) {
+  return (value.coordinates_status === 'COMPLETE' || value.coordinates_status === 'COORDINATES_PENDING')
+    && isRoutePoint(value.pickup) && isRoutePoint(value.dropoff)
+    && value.pickup.location_id !== value.dropoff.location_id
+    && (value.coordinates_status !== 'COMPLETE' || (value.pickup.coordinate !== null && value.dropoff.coordinate !== null))
+}
+const validId = (value: string, prefix: string) => typeof value === 'string'
+  && value.startsWith(prefix) && /^[0-9a-f]{32}$/.test(value.slice(prefix.length))
+const routeMismatch = 'مسیر دریافت‌شده با پیشنهاد فعلی پیک مطابقت ندارد. دوباره بررسی کنید.'
 function date(value?: string) { const parsed = value ? new Date(value) : null; return parsed && !Number.isNaN(parsed.valueOf()) ? datetime.format(parsed) : '—' }
 function idempotencyKey() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
@@ -88,21 +101,33 @@ export default function App() {
         api<OfferPage>('/courier/v1/mission-offers', activeToken),
         api<{ mission: ActiveMission | null }>('/courier/v1/missions/active', activeToken),
       ])
-      void session
-      if (current === sequence.current && activeResponse.mission) { setMission(activeResponse.mission); setOffers([]); setRoute(activeResponse.mission); return }
-      if (current === sequence.current) setMission(null)
-      const list = Array.isArray(response) ? response : response.items ?? response.offers ?? []
-      const active = list.find(item => item.status.toUpperCase() === 'OFFERED')
-      if (!active) { if (current === sequence.current) { setOffers([]); setRoute(null) }; return }
+      if (current !== sequence.current) return
+      if (!session || session.identity_domain !== 'courier' || !validId(session.courier_id, 'crr_'))
+        throw new Error('هویت پیک برای این نشست تأیید نشد.')
+      if (activeResponse?.mission) {
+        const { mission: assigned } = activeResponse
+        setMission(assigned); setOffers([]); setRoute(assigned); return
+      }
+      if (!activeResponse || activeResponse.mission !== null) throw new Error('پاسخ مأموریت دریافت نشد.')
+      setMission(null)
+      const list = Array.isArray(response) ? response : response?.items ?? response?.offers
+      if (!Array.isArray(list)) throw new Error('فهرست پیشنهادها دریافت نشد.')
+      const active = list.find(item => item?.status === 'OFFERED')
+      if (!active) { setOffers([]); setRoute(null); return }
+      if (!validId(active.offer_id, 'mco_') || !validId(active.mission_id, 'mis_')
+        || active.courier_id !== session.courier_id || !Number.isFinite(Date.parse(active.expires_at))) throw new Error(routeMismatch)
       const context = await api<RouteContext>(`/courier/v1/mission-offers/${encodeURIComponent(active.offer_id)}/route-context`, activeToken)
       if (current === sequence.current) {
+        if (!context || context.offer_id !== active.offer_id || context.mission_id !== active.mission_id
+          || Date.parse(context.expires_at) !== Date.parse(active.expires_at) || !hasRoutePoints(context))
+          throw new Error(routeMismatch)
         setOffers([active])
         setRoute(previous => JSON.stringify(previous) === JSON.stringify(context) ? previous : context)
       }
     } catch (cause) {
       if (current === sequence.current && cause instanceof ApiRequestError && cause.status === 401) expireSession()
       else if (current === sequence.current) { setError(cause instanceof Error ? cause.message : 'دریافت پیشنهاد انجام نشد.'); setOffers([]); setMission(null); setRoute(null) }
-    } finally { busyRef.current = false; if (current === sequence.current) setBusy(false) }
+    } finally { if (current === sequence.current) { busyRef.current = false; setBusy(false) } }
   }, [])
 
   useEffect(() => { if (token) void refresh(token) }, [token, refresh])
@@ -192,11 +217,11 @@ export default function App() {
   }
   function disconnect() {
     if (token) void api('/courier/v1/location', token, { method: 'DELETE', keepalive: true }).catch(() => undefined)
-    sequence.current++; actionKeys.current.clear(); setToken(''); setOffers([]); setMission(null); setRoute(null); setError(''); setNotice(''); setAuthMessage('')
+    sequence.current++; busyRef.current = false; setBusy(false); actionKeys.current.clear(); setToken(''); setOffers([]); setMission(null); setRoute(null); setError(''); setNotice(''); setAuthMessage('')
   }
   async function respond(action: 'accept' | 'decline') {
     const offer = offers[0]
-    if (!offer || !token || responding) return
+    if (!offer || !token || responding || busyRef.current || !route) return
     const keyId = `${offer.offer_id}:${action}`
     let key = actionKeys.current.get(keyId)
     try { if (!key) { key = idempotencyKey(); actionKeys.current.set(keyId, key) } }
@@ -273,7 +298,7 @@ export default function App() {
           {route?.coordinates_status !== 'COMPLETE' && <div className="pending-note" role="status">مختصات مبدأ یا مقصد هنوز آماده نیست؛ تا دریافت مختصات معتبر، هیچ نشانگری نمایش داده نمی‌شود.</div>}
           {readyRoute && <div className="location-list"><div><i className="pickup-pin" /><span><b>مبدأ</b><small>نقطهٔ دریافت مرسوله</small></span></div><div><i className="dropoff-pin" /><span><b>مقصد</b><small>نقطهٔ تحویل مرسوله</small></span></div></div>}
           <dl className="offer-details"><div><dt>شناسهٔ مأموریت</dt><dd>{offer.mission_id}</dd></div><div><dt>زمان دریافت پیشنهاد</dt><dd>{date(offer.created_at)}</dd></div></dl>
-          <div className="actions"><button className="decline" disabled={responding} onClick={() => void respond('decline')}>{responding ? 'در حال ثبت…' : 'رد پیشنهاد'}</button><button className="primary" disabled={responding} onClick={() => void respond('accept')}>{responding ? 'در حال ثبت…' : 'قبول مأموریت'}</button></div>
+          <div className="actions"><button className="decline" disabled={responding || busy} onClick={() => void respond('decline')}>{responding ? 'در حال ثبت…' : 'رد پیشنهاد'}</button><button className="primary" disabled={responding || busy} onClick={() => void respond('accept')}>{responding ? 'در حال ثبت…' : 'قبول مأموریت'}</button></div>
         </article>}
       </>}
     </section>
