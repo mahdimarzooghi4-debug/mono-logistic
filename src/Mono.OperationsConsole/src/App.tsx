@@ -30,6 +30,7 @@ type Offer = {
   status?: string
   expiresAt?: string | null
   deadlinePassed?: boolean
+  zoneId?: string
 }
 
 type Attempt = {
@@ -41,7 +42,8 @@ type Attempt = {
 type Mission = {
   missionId: string
   customerId: string
-  branchId: string
+  branchId?: string
+  deliveryRequestId?: string
   createdAt: string
   committedDeliveryAt: string
   activeOffer: Offer | null
@@ -116,7 +118,7 @@ type WebhookPage = { items: WebhookDelivery[]; nextCursor: string | null }
 type WebhookDetail = { delivery: WebhookDelivery; attempts: Array<{ attempt_number: number; action: string; http_status: number | null; error_code: string | null; occurred_at: string }> }
 type WebhookAuditPage = { items: Array<{ audit_id: string; actor_id: string; action: string; result_count: number; resource_id: string | null; outcome_code: string | null; occurred_at: string }>; next_cursor: string | null }
 type MissionFarePage = { items: MissionFare[]; next_cursor: string | null }
-type MissionTimeline = { events?: Array<{ eventId: string; eventType: string; sequence: number; occurredAt: string }> }
+type MissionTimeline = { events: Array<{ eventId: string; eventType: string; sequence: number; occurredAt: string }> }
 type CourierSummary = { courier_id: string; mode: string; status: string; preferred_zone_ids: string[]; approved_zone_ids: string[]; primary_zone_id: string | null; created_at: string; updated_at: string }
 type CourierPage = { items: CourierSummary[]; next_cursor: string | null }
 type CourierDetail = CourierSummary & { created_by: string; trust_transitions: Array<{ transition_id: string; from_status: string; to_status: string; actor_id: string; reason_code: string; evidence_reference: string; occurred_at: string }> }
@@ -192,6 +194,98 @@ function NavIcon({ type }: { type: string }) {
     case 'admissions': return <svg {...common}><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4.5h6M9 11h6m-6 4h6"/></svg>
     default: return <svg {...common}><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1-1.6 2.8-.2-.1a1.7 1.7 0 0 0-1.8-.2 1.7 1.7 0 0 0-1 1.5v.2h-3.2v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.2l-.2.1-1.6-2.8.1-.1A1.7 1.7 0 0 0 8 15a1.7 1.7 0 0 0-1.5-1H6v-3h.5A1.7 1.7 0 0 0 8 10a1.7 1.7 0 0 0-.3-1.8l-.1-.1 1.6-2.8.2.1a1.7 1.7 0 0 0 1.8.2 1.7 1.7 0 0 0 1-1.5v-.2h3.2v.2a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.2l.2-.1 1.6 2.8-.1.1a1.7 1.7 0 0 0-.3 1.8 1.7 1.7 0 0 0 1.5 1h.5v3h-.5a1.7 1.7 0 0 0-1.5 1Z"/></svg>
   }
+}
+
+function wireRecord(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('ساختار پاسخ مونو معتبر نیست.')
+  return value as Record<string, unknown>
+}
+
+function wireText(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 200) throw new Error('فیلد پاسخ مونو معتبر نیست.')
+  return value
+}
+
+function wireId(value: unknown, prefix: 'mis' | 'cus' | 'drq' | 'mco' | 'crr' | 'evt'): string {
+  const id = wireText(value)
+  if (!new RegExp(`^${prefix}_[0-9a-f]{32}$`).test(id)) throw new Error('شناسهٔ پاسخ مونو معتبر نیست.')
+  return id
+}
+
+function wireDate(value: unknown): string {
+  const date = wireText(value)
+  if (!Number.isFinite(Date.parse(date))) throw new Error('زمان ثبت‌شده در پاسخ مونو معتبر نیست.')
+  return date
+}
+
+function wireCount(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('شمارش پاسخ مونو معتبر نیست.')
+  return value
+}
+
+function wireBool(value: unknown): boolean {
+  if (typeof value !== 'boolean') throw new Error('وضعیت پاسخ مونو معتبر نیست.')
+  return value
+}
+
+function wireList<T>(value: unknown, map: (item: unknown) => T, max = 100): T[] {
+  if (!Array.isArray(value) || value.length > max) throw new Error('فهرست پاسخ مونو معتبر نیست.')
+  return value.map(map)
+}
+
+function wireMission(value: unknown): MissionRecord {
+  const item = wireRecord(value)
+  const status = wireText(item.status)
+  if (!['PROMISED', 'SEARCHING_COURIER', 'COURIER_ASSIGNED', 'ARRIVED_PICKUP', 'HANDED_TO_COURIER',
+    'PICKED_UP', 'IN_TRANSIT', 'ARRIVED_DROPOFF', 'DELIVERED', 'FAILED', 'CANCELLED'].includes(status))
+    throw new Error('وضعیت مأموریت در پاسخ مونو شناخته نشد.')
+  return { missionId: wireId(item.mission_id, 'mis'), customerId: wireId(item.customer_id, 'cus'),
+    deliveryRequestId: wireId(item.delivery_request_id, 'drq'), status,
+    createdAt: wireDate(item.created_at), committedDeliveryAt: wireDate(item.committed_delivery_at) }
+}
+
+function wireMissionPage(value: unknown): MissionPage {
+  const page = wireRecord(value)
+  return { items: wireList(page.items, wireMission), nextCursor: page.next_cursor === null ? null : wireId(page.next_cursor, 'mis') }
+}
+
+function wireDispatchPage(value: unknown): QueuePage {
+  const page = wireRecord(value)
+  return {
+    items: wireList(page.items, (value): Mission => {
+      const row = wireRecord(value)
+      const windowState = wireText(row.delivery_window_state)
+      if (!['upcoming', 'due_now', 'overdue'].includes(windowState))
+        throw new Error('وضعیت زمان‌بندی در پاسخ صف مونو شناخته نشد.')
+      const offer = row.active_offer === null ? null : wireRecord(row.active_offer)
+      if (offer && offer.status !== 'OFFERED') throw new Error('وضعیت پیشنهاد در پاسخ صف مونو شناخته نشد.')
+      const attempt = row.latest_attempt === null ? null : wireRecord(row.latest_attempt)
+      return {
+        missionId: wireId(row.mission_id, 'mis'), customerId: wireId(row.customer_id, 'cus'),
+        deliveryRequestId: wireId(row.delivery_request_id, 'drq'), committedDeliveryAt: wireDate(row.committed_delivery_at),
+        createdAt: wireDate(row.created_at), attemptCount: wireCount(row.attempt_count),
+        deliveryOverdue: wireBool(row.delivery_overdue), deliveryWindowState: windowState,
+        activeOffer: offer ? { offerId: wireId(offer.offer_id, 'mco'), courierId: wireId(offer.courier_id, 'crr'),
+          zoneId: wireText(offer.zone_id), status: 'OFFERED',
+          expiresAt: offer.expires_at === null ? null : wireDate(offer.expires_at),
+          deadlinePassed: wireBool(offer.deadline_passed) } : null,
+        latestAttempt: attempt ? { action: attempt.last_action === null ? undefined : wireText(attempt.last_action),
+          outcome: wireText(attempt.status),
+          createdAt: attempt.last_occurred_at === null ? null : wireDate(attempt.last_occurred_at) } : null,
+      }
+    }),
+    nextCursor: page.next_cursor === null ? null : wireId(page.next_cursor, 'mis'),
+  }
+}
+
+function wireMissionTimeline(value: unknown, expected: string): MissionTimeline {
+  const body = wireRecord(value)
+  if (wireId(body.mission_id, 'mis') !== expected) throw new Error('سابقه به همین مأموریت تعلق ندارد.')
+  return { events: wireList(body.events, (value) => {
+    const event = wireRecord(value)
+    return { eventId: wireId(event.event_id, 'evt'), eventType: wireText(event.event_type),
+      sequence: wireCount(event.sequence), occurredAt: wireDate(event.occurred_at) }
+  }, 1000) }
 }
 
 async function readError(response: Response) {
@@ -357,8 +451,7 @@ function OperationsConsole() {
         cache: 'no-store',
       })
       if (!response.ok) throw new Error(await readError(response))
-      const page = (await response.json()) as QueuePage
-      if (!Array.isArray(page.items)) throw new Error('ساختار پاسخ صف مأموریت با قرارداد API سازگار نیست.')
+      const page = wireDispatchPage(await response.json())
       setItems(page.items)
       setNextCursor(page.nextCursor || null)
       setCursorStack(nextStack || [null])
@@ -392,8 +485,7 @@ function OperationsConsole() {
         cache: 'no-store',
       })
       if (!response.ok) throw new Error(await readError(response))
-      const page = (await response.json()) as MissionPage
-      if (!Array.isArray(page.items)) throw new Error('ساختار پاسخ فهرست مأموریت با قرارداد API سازگار نیست.')
+      const page = wireMissionPage(await response.json())
       setMissionItems(page.items)
       setMissionNextCursor(page.nextCursor || null)
       setCursorStack(nextStack || [null])
@@ -864,8 +956,7 @@ function OperationsConsole() {
         cache: 'no-store',
       })
       if (!response.ok) throw new Error(await readError(response))
-      const page = (await response.json()) as QueuePage
-      if (!Array.isArray(page.items)) throw new Error('ساختار پاسخ صف مأموریت با قرارداد API سازگار نیست.')
+      const page = wireDispatchPage(await response.json())
       setItems(page.items)
       setNextCursor(page.nextCursor || null)
       setCursorStack(stack)
@@ -1060,12 +1151,25 @@ function OperationsConsole() {
       catch { errors.push(`${label}: قالب پاسخ معتبر نیست.`); return null }
     }
     const [detail, timelineResult] = await Promise.all([
-      readResponse<MissionRecord>(requests[0], 'جزئیات مأموریت'),
-      readResponse<MissionTimeline>(requests[1], 'timeline'),
+      readResponse<unknown>(requests[0], 'جزئیات مأموریت'),
+      readResponse<unknown>(requests[1], 'سابقهٔ مأموریت'),
     ])
     if (requestId !== detailRequestId.current) return
-    setMissionDetail(detail)
-    setMissionTimeline(Array.isArray(timelineResult?.events) ? timelineResult.events : [])
+    let mission: MissionRecord | null = null
+    if (detail !== null) {
+      try {
+        const candidate = wireMission(detail)
+        if (candidate.missionId !== missionId) throw new Error('جزئیات به همین مأموریت تعلق ندارد.')
+        mission = candidate
+      } catch (cause) { errors.push(cause instanceof Error ? cause.message : 'جزئیات مأموریت معتبر نیست.') }
+    }
+    let events: MissionTimeline['events'] = []
+    if (mission && timelineResult !== null) {
+      try { events = wireMissionTimeline(timelineResult, missionId).events }
+      catch (cause) { errors.push(cause instanceof Error ? cause.message : 'سابقهٔ مأموریت معتبر نیست.') }
+    }
+    setMissionDetail(mission)
+    setMissionTimeline(events)
     setDetailErrors(errors)
     setTimelineLoading(false)
   }
@@ -1381,12 +1485,12 @@ function OperationsConsole() {
                 {!loading && viewMode === 'dispatch' && items.map((mission) => <tr key={mission.missionId}>
                   <td><button className="dashboard-row-action" onClick={() => void showMissionDetails(mission.missionId)} aria-label={`جزئیات مأموریت ${mission.missionId}`}>•••</button></td>
                   <td><span className="cell-primary">{mission.latestAttempt?.action || mission.latestAttempt?.outcome || 'رویدادی ثبت نشده'}</span><span className="cell-secondary">{mission.latestAttempt ? formatDate(mission.latestAttempt.createdAt) : '—'}</span></td>
-                  <td><span className="cell-secondary">{mission.demoZone || '—'}</span></td>
+                  <td><span className="cell-secondary">{mission.demoZone || mission.activeOffer?.zoneId || '—'}</span></td>
                   <td><span className={`badge ${mission.deliveryOverdue ? 'danger' : mission.deliveryWindowState === 'due_now' ? 'warning' : 'neutral'}`}>{statusLabel(mission.deliveryWindowState)}</span></td>
                   <td><span className="cell-secondary">{mission.demoEta || '—'}</span></td>
-                  <td>{mission.activeOffer?.courierId ? <span className="cell-primary" dir="ltr">{mission.activeOffer.courierId}</span> : <span className="cell-secondary">بدون پیک</span>}</td>
+                  <td>{mission.activeOffer?.courierId ? <><span className="cell-primary" dir="ltr">{mission.activeOffer.courierId}</span>{!demoMode && <small className="cell-secondary">{mission.activeOffer.deadlinePassed ? 'پیشنهاد منقضی؛ تخصیص ندارد' : 'پیشنهاد ارسال شده؛ تخصیص ندارد'}</small>}</> : <span className="cell-secondary">بدون پیک</span>}</td>
                   <td><span className={`badge ${mission.demoStatus === 'در مسیر' ? 'info' : mission.demoStatus === 'تحویل‌شده' ? 'success' : mission.demoStatus === 'پیک جایگزین' ? 'warning' : 'neutral'}`}>{mission.demoStatus || 'در صف تخصیص'}</span></td>
-                  <td><span className="cell-primary" dir="ltr">{mission.customerId}</span><span className="cell-secondary" dir="ltr">{mission.branchId}</span></td>
+                  <td><span className="cell-primary" dir="ltr">{mission.customerId}</span><span className="cell-secondary" dir="ltr">{mission.branchId || mission.deliveryRequestId || '—'}</span></td>
                   <td><strong className="mission-id" dir="ltr">{mission.missionId}</strong></td>
                 </tr>)}
                 {!loading && viewMode === 'missions' && missionItems.map((mission) => <tr key={mission.missionId}>
