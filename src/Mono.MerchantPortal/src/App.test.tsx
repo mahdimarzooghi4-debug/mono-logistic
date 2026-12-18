@@ -78,6 +78,58 @@ describe('merchant portal delivery flow', () => {
     expect(fetchMock).toHaveBeenCalledWith(`/v1/delivery-requests/${requestId}/timeline`, expect.objectContaining({ cache: 'no-store' }))
   })
 
+  it('keeps merchant tracking status and operations events bound to the selected delivery', async () => {
+    const acceptedId = `drq_${'1'.repeat(32)}`
+    const unavailableId = `drq_${'2'.repeat(32)}`
+    const missionId = `mis_${'a'.repeat(32)}`
+    const anotherMissionId = `mis_${'b'.repeat(32)}`
+    const detail = {
+      delivery_request_id: acceptedId, external_reference: 'FIXTURE-ACCEPTED',
+      status: 'RECEIVED', created_at: '2026-10-23T10:00:00Z', mission_id: missionId,
+      mission_status: 'SEARCHING_COURIER', committed_delivery_at: null, quote: null, promise: null,
+    }
+    const event = (event_id: string, event_type: string) => ({
+      event_id, event_type, sequence: 1, occurred_at: '2026-10-23T10:01:00Z',
+    })
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/v1/branches') return Response.json({ branches: [] })
+      if (url === '/v1/delivery-requests?page_size=25') return Response.json({ items: [], next_cursor: null })
+      if (url === `/v1/delivery-requests/${acceptedId}`) return Response.json(detail)
+      if (url === `/v1/delivery-requests/${acceptedId}/timeline`) {
+        return Response.json({ delivery_request_id: acceptedId, events: [event('fixture_quote', 'quote.issued')] })
+      }
+      if (url === `/v1/missions/${missionId}/timeline`) {
+        return Response.json({ mission_id: anotherMissionId, events: [event('fixture_other_mission', 'mission.delivered')] })
+      }
+      if (url === `/v1/delivery-requests/${unavailableId}`) return Response.json(detail)
+      throw new Error(`Unexpected request: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(<App />)
+    await user.type(screen.getByLabelText('کلید API'), 'customer-key-for-test')
+    await user.click(screen.getByRole('button', { name: 'اتصال به پنل' }))
+    const tracking = await screen.findByLabelText('شناسهٔ ارسال یا مأموریت')
+
+    await user.type(tracking, acceptedId)
+    await user.click(screen.getByRole('button', { name: 'جست‌وجو' }))
+    expect(await screen.findByText('پیشنهاد قیمت ثبت شد')).toBeInTheDocument()
+    expect(screen.queryByText('مرسوله تحویل شد')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'باز کردن جزئیات ارسال' }))
+    expect(await screen.findByText(/بخشی از سابقهٔ ارسال/)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'رهگیری سریع' }))
+    const nextSearch = screen.getByLabelText('شناسهٔ ارسال یا مأموریت')
+    await user.clear(nextSearch)
+    await user.type(nextSearch, unavailableId)
+    await user.click(screen.getByRole('button', { name: 'جست‌وجو' }))
+    expect(await screen.findByText('پاسخ جزئیات به ارسال درخواستی تعلق ندارد.')).toBeInTheDocument()
+    expect(screen.queryByText('FIXTURE-ACCEPTED')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'باز کردن جزئیات ارسال' })).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContain(`/v1/delivery-requests/${unavailableId}/timeline`)
+  })
+
   it('filters the current API page and labels fields the list endpoint does not provide', async () => {
     const branchId = `br_${'e'.repeat(32)}`
     const items = [

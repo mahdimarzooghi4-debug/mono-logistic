@@ -142,6 +142,7 @@ function App() {
   const [createError, setCreateError] = useState('')
   const createKey = useRef<{ fingerprint: string; key: string } | null>(null)
   const cancelKey = useRef<{ missionId: string; key: string } | null>(null)
+  const detailRequest = useRef(0)
 
   const pageSummary = useMemo(() => ({
     count: items.length,
@@ -212,10 +213,22 @@ function App() {
 
   async function openDetail(deliveryRequestId: string, destination: 'deliveryDetail' | 'tracking' = 'deliveryDetail') {
     if (!token) return
+    const request = ++detailRequest.current
     setLoading(true)
     setError('')
+    setDetail(null)
+    setTrackingEvents([])
+    setTimelineMessage('')
+    setCancelOpen(false)
+    setCancelError('')
+    setCancelLoading(false)
     try {
       const loaded = await api<DeliveryDetail>(`/v1/delivery-requests/${encodeURIComponent(deliveryRequestId)}`, token)
+      if (request !== detailRequest.current) return
+      if (loaded?.delivery_request_id !== deliveryRequestId ||
+        (loaded.mission_id !== null && !/^mis_[0-9a-f]{32}$/.test(loaded.mission_id))) {
+        throw new Error('پاسخ جزئیات به ارسال درخواستی تعلق ندارد.')
+      }
       setDetail(loaded)
       setTrackingInput(deliveryRequestId)
       setRecentTrackingIds((previous) => [loaded.delivery_request_id, ...previous.filter((id) => id !== loaded.delivery_request_id)].slice(0, 3))
@@ -228,25 +241,32 @@ function App() {
         ? api<MissionTimeline>(`/v1/missions/${encodeURIComponent(loaded.mission_id)}/timeline`, token)
         : Promise.resolve(null)
       const [requestHistory, missionHistory] = await Promise.allSettled([requestTimeline, missionTimeline])
-      const events = [
-        ...(requestHistory.status === 'fulfilled' ? requestHistory.value.events : []),
-        ...(missionHistory.status === 'fulfilled' && missionHistory.value ? missionHistory.value.events : []),
-      ]
+      if (request !== detailRequest.current) return
+      const requestEvents = requestHistory.status === 'fulfilled' &&
+        requestHistory.value?.delivery_request_id === deliveryRequestId &&
+        Array.isArray(requestHistory.value.events) ? requestHistory.value.events : null
+      const missionEvents = missionHistory.status === 'fulfilled' &&
+        missionHistory.value !== null && missionHistory.value.mission_id === loaded.mission_id &&
+        Array.isArray(missionHistory.value.events) ? missionHistory.value.events : null
+      const events = [...(requestEvents ?? []), ...(missionEvents ?? [])]
       const uniqueEvents = Array.from(new Map(events.map((event) => [event.event_id, event])).values())
         .sort((left, right) => Date.parse(left.occurred_at) - Date.parse(right.occurred_at))
       setTrackingEvents(uniqueEvents)
-      if (requestHistory.status === 'rejected' || (loaded.mission_id && missionHistory.status === 'rejected')) {
+      if (!requestEvents || (loaded.mission_id && !missionEvents)) {
         setTimelineMessage('بخشی از سابقهٔ ارسال از API دریافت نشد؛ اطلاعات موجود نمایش داده شده است.')
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'جزئیات ارسال دریافت نشد.')
+      if (request === detailRequest.current) {
+        setError(cause instanceof Error ? cause.message : 'جزئیات ارسال دریافت نشد.')
+      }
     } finally {
-      setLoading(false)
+      if (request === detailRequest.current) setLoading(false)
     }
   }
 
   async function submitCancellation() {
     if (!token || !detail?.mission_id) return
+    const request = detailRequest.current
     setCancelLoading(true)
     setCancelError('')
     try {
@@ -258,14 +278,18 @@ function App() {
         headers: { 'Idempotency-Key': cancelKey.current.key },
         body: JSON.stringify({ reason_code: 'CUSTOMER_CANCELLED', external_reference: detail.external_reference }),
       })
+      if (request !== detailRequest.current) return
       cancelKey.current = null
       setCancelOpen(false)
+      setCancelLoading(false)
       setNotice('درخواست لغو مأموریت ثبت شد و در سابقهٔ رویدادها قرار گرفت.')
       await openDetail(detail.delivery_request_id)
     } catch (cause) {
-      setCancelError(cause instanceof Error ? cause.message : 'درخواست لغو ثبت نشد؛ وضعیت مأموریت را دوباره بررسی کنید.')
+      if (request === detailRequest.current) {
+        setCancelError(cause instanceof Error ? cause.message : 'درخواست لغو ثبت نشد؛ وضعیت مأموریت را دوباره بررسی کنید.')
+      }
     } finally {
-      setCancelLoading(false)
+      if (request === detailRequest.current) setCancelLoading(false)
     }
   }
 
@@ -379,6 +403,16 @@ function App() {
   }
 
   function disconnect() {
+    detailRequest.current++
+    cancelKey.current = null
+    setCancelOpen(false)
+    setCancelLoading(false)
+    setCancelError('')
+    setLoading(false)
+    setTrackingEvents([])
+    setTimelineMessage('')
+    setTrackingInput('')
+    setRecentTrackingIds([])
     setToken('')
     setTokenDraft('')
     setConnected(false)
