@@ -184,8 +184,66 @@ public sealed class MissionConfirmationEndpointTests
             RequestedPriority = "STANDARD"
         };
         var deliveryRequests = new PostgresDeliveryRequestRepository(dataSource, new FixedCustomerContext(customer.CustomerId));
-        var created = await deliveryRequests.CreateOrReplayAsync(
-            branch.BranchId, requestInput.ExternalReference, "confirm-intake-1", requestInput.ToCanonicalJson());
+        await using var ownerFactory = CreateFactory(dataSource, customer.CustomerId, ["delivery-requests.write", "delivery-requests.read"]);
+        await using var otherFactory = CreateFactory(dataSource, otherCustomer.CustomerId, ["delivery-requests.write", "delivery-requests.read"]);
+        await using var readOnlyFactory = CreateFactory(dataSource, customer.CustomerId, ["delivery-requests.read"]);
+        using var ownerClient = ownerFactory.CreateClient();
+        using var otherClient = otherFactory.CreateClient();
+        using var readOnlyClient = readOnlyFactory.CreateClient();
+        ownerClient.DefaultRequestHeaders.Add(MonoApiKeyDefaults.HeaderName, ApiKey);
+        otherClient.DefaultRequestHeaders.Add(MonoApiKeyDefaults.HeaderName, ApiKey);
+        readOnlyClient.DefaultRequestHeaders.Add(MonoApiKeyDefaults.HeaderName, ApiKey);
+
+        using var intakeRequest = new HttpRequestMessage(HttpMethod.Post, "/v1/delivery-requests")
+        {
+            Content = JsonContent.Create(requestInput)
+        };
+        intakeRequest.Headers.Add("Idempotency-Key", "confirm-intake-1");
+        using var intakeResponse = await ownerClient.SendAsync(intakeRequest);
+        Assert.Equal(HttpStatusCode.OK, intakeResponse.StatusCode);
+        var created = await intakeResponse.Content.ReadFromJsonAsync<DeliveryRequestResponse>();
+        Assert.NotNull(created);
+        Assert.Equal("RECEIVED", created.Status);
+        Assert.Equal("CoordinatesPending", created.RouteLocationCoordinatesStatus);
+
+        var operationsRequests = new PostgresDeliveryRequestOperationsService(dataSource);
+        var beforeConfirmation = await operationsRequests.FindByIdAsync(created.DeliveryRequestId);
+        Assert.NotNull(beforeConfirmation);
+        Assert.Equal(customer.CustomerId, beforeConfirmation.CustomerId);
+        Assert.Equal(branch.BranchId, beforeConfirmation.BranchId);
+        Assert.Equal(requestInput.ExternalReference, beforeConfirmation.ExternalReference);
+        Assert.Equal("RECEIVED", beforeConfirmation.Status);
+        Assert.Null(beforeConfirmation.MissionId);
+
+        // A standalone shop without a configured distance-evidence source must not
+        // receive a quote. The new synthetic tenant has no source or external provider.
+        var quotePath = $"/v1/delivery-requests/{created.DeliveryRequestId}/quote";
+        using var unverifiedQuote = new HttpRequestMessage(HttpMethod.Post, quotePath)
+        {
+            Content = JsonContent.Create(new
+            {
+                expires_at = DateTimeOffset.UtcNow.AddMinutes(15),
+                distance_evidence = new
+                {
+                    evidence_id = "standalone-fixture-unverified-distance",
+                    observed_at = DateTimeOffset.UtcNow.AddMinutes(-1),
+                    distance_meters = 2500m,
+                    source_id = "standalone-fixture-not-provisioned",
+                    source_attestation = "unverified-fixture-only"
+                }
+            })
+        };
+        unverifiedQuote.Headers.Add("Idempotency-Key", "standalone-unverified-quote");
+        using var deniedQuoteResponse = await ownerClient.SendAsync(unverifiedQuote);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, deniedQuoteResponse.StatusCode);
+        using var deniedQuote = JsonDocument.Parse(await deniedQuoteResponse.Content.ReadAsStringAsync());
+        Assert.Equal("QUOTE_EVIDENCE_UNVERIFIED",
+            deniedQuote.RootElement.GetProperty("error").GetProperty("code").GetString());
+        using var absentQuoteResponse = await ownerClient.GetAsync(quotePath);
+        Assert.Equal(HttpStatusCode.NotFound, absentQuoteResponse.StatusCode);
+
+        // Seed quote/promise fixtures to test only the authorized confirmation and
+        // operations handoff, not tariff, routing, or promise issuance.
 
         var quoteId = "qte_0123456789abcdef0123456789abcdef";
         var promiseId = "prm_0123456789abcdef0123456789abcdef";
@@ -201,16 +259,6 @@ public sealed class MissionConfirmationEndpointTests
         await InsertPromiseAsync(dataSource, customer.CustomerId, created.DeliveryRequestId, promiseId, committedAt);
         await InsertPromiseOutboxEventAsync(dataSource, customer.CustomerId,
             created.DeliveryRequestId, promiseId, DateTimeOffset.UtcNow.AddMinutes(-1));
-
-        await using var ownerFactory = CreateFactory(dataSource, customer.CustomerId, ["delivery-requests.write", "delivery-requests.read"]);
-        await using var otherFactory = CreateFactory(dataSource, otherCustomer.CustomerId, ["delivery-requests.write", "delivery-requests.read"]);
-        await using var readOnlyFactory = CreateFactory(dataSource, customer.CustomerId, ["delivery-requests.read"]);
-        using var ownerClient = ownerFactory.CreateClient();
-        using var otherClient = otherFactory.CreateClient();
-        using var readOnlyClient = readOnlyFactory.CreateClient();
-        ownerClient.DefaultRequestHeaders.Add(MonoApiKeyDefaults.HeaderName, ApiKey);
-        otherClient.DefaultRequestHeaders.Add(MonoApiKeyDefaults.HeaderName, ApiKey);
-        readOnlyClient.DefaultRequestHeaders.Add(MonoApiKeyDefaults.HeaderName, ApiKey);
 
         var path = $"/v1/delivery-requests/{created.DeliveryRequestId}/confirm";
         var body = new MissionConfirmationInput(quoteId, 1);
@@ -333,6 +381,13 @@ public sealed class MissionConfirmationEndpointTests
         var operationsMission = await operations.FindByIdAsync(missionId!);
         Assert.NotNull(operationsMission);
         Assert.Equal(customer.CustomerId, operationsMission.CustomerId);
+        Assert.Equal(created.DeliveryRequestId, operationsMission.DeliveryRequestId);
+        Assert.Equal("PROMISED", operationsMission.Status);
+        var afterConfirmation = await operationsRequests.FindByIdAsync(created.DeliveryRequestId);
+        Assert.NotNull(afterConfirmation);
+        Assert.Equal(beforeConfirmation.ExternalReference, afterConfirmation.ExternalReference);
+        Assert.Equal(missionId, afterConfirmation.MissionId);
+        Assert.Equal("PROMISED", afterConfirmation.MissionStatus);
         var operationsTimeline = await operations.FindTimelineAsync(missionId!);
         Assert.NotNull(operationsTimeline);
         Assert.Single(operationsTimeline.Events);
@@ -436,6 +491,11 @@ public sealed class MissionConfirmationEndpointTests
             {
                 services.RemoveAll<NpgsqlDataSource>();
                 services.AddSingleton(dataSource);
+                // Keep all provider/background workers out of the disposable HTTP fixture.
+                foreach (var registration in services.Where(d =>
+                    d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService) &&
+                    d.ImplementationType?.Assembly == typeof(Program).Assembly).ToArray())
+                    services.Remove(registration);
                 services.RemoveAll<IApiKeyCredentialStore>();
                 services.AddSingleton<IApiKeyCredentialStore>(new FixedCredentialStore(
                     new ApiKeyCredential(
