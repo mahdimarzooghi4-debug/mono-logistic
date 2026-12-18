@@ -391,7 +391,7 @@ describe('Mono merchant mobile P0', () => {
     await user.type(screen.getByLabelText('توکن دسترسی'), 'customer-access-token')
     await user.click(screen.getByRole('button', { name: 'اتصال به حساب' }))
     expect(await screen.findByRole('button', { name: /سفارش ORDER-8421/ })).toBeInTheDocument()
-    expect(fetchMock).toHaveBeenCalledWith('/v1/branches', expect.objectContaining({ cache: 'no-store' }))
+    expect(fetchMock).toHaveBeenCalledWith('/v1/branches', expect.objectContaining({ cache: 'no-store', redirect: 'error', headers: expect.objectContaining({ 'X-Mono-API-Key': expect.any(String) }) }))
 
     await user.click(screen.getByRole('button', { name: /ارسال‌ها/ }))
     expect(await screen.findByRole('tab', { name: 'فعال' })).toHaveAttribute('aria-selected', 'true')

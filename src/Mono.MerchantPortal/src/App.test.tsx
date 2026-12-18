@@ -273,7 +273,7 @@ describe('merchant portal delivery flow', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/v1/delivery-requests', expect.objectContaining({ method: 'POST' })))
     const [, options] = fetchMock.mock.calls.find(([url, init]) => String(url) === '/v1/delivery-requests' && init?.method === 'POST')!
     expect(options?.headers).toMatchObject({
-      Authorization: 'Bearer customer-key-for-test',
+      'X-Mono-API-Key': 'customer-key-for-test',
       'Idempotency-Key': 'merchant-create-key-001',
     })
     expect(JSON.parse(String(options?.body))).toMatchObject({

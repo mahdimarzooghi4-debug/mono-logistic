@@ -133,11 +133,11 @@ async function api<T>(path: string, token: string, init?: RequestInit): Promise<
     ...init,
     headers: {
       Accept: 'application/json',
-      Authorization: `Bearer ${token}`,
+      'X-Mono-API-Key': token,
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
       ...init?.headers,
     },
-    cache: 'no-store',
+    cache: 'no-store', redirect: 'error',
   })
   if (!response.ok) throw await responseError(response)
   return await response.json() as T

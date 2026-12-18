@@ -12,7 +12,7 @@ describe('Merchant webhook endpoint management', () => {
   it('creates an endpoint with selected events and reveals the signing secret once in the page', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
-      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer merchant-key')
+      expect(new Headers(init?.headers).get('X-Mono-API-Key')).toBe('merchant-key')
       if (url.startsWith('/v1/webhook-endpoints?')) return json({ items: [], next_cursor: null })
       if (url === '/v1/webhook-endpoints' && init?.method === 'POST') return json({ endpoint_id: 'whk_new123', signing_secret: 'whsec_one_time_value' }, 201)
       throw new Error(`Unexpected request: ${init?.method || 'GET'} ${url}`)
@@ -78,7 +78,7 @@ describe('Merchant webhook endpoint management', () => {
   it('reads customer-scoped lifecycle audit and renders only action and timestamp', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
-      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer merchant-key')
+      expect(new Headers(init?.headers).get('X-Mono-API-Key')).toBe('merchant-key')
       if (url.startsWith('/v1/webhook-endpoints?')) return json({ items: [endpoint], next_cursor: null })
       if (url.startsWith('/v1/webhook-endpoints/whk_abc123/audit?')) return json({ items: [{ event_id: 7, action: 'SECRET_ROTATED', occurred_at: '2026-10-31T11:00:00Z' }], next_cursor: null })
       throw new Error(`Unexpected request: ${url}`)
