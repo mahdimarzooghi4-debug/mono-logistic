@@ -850,6 +850,9 @@ public sealed class MonoCustomerOperationsEndpointTests
                 ["MonoOperations:Authority"] = Authority,
                 ["MonoOperations:Audience"] = Audience
             });
+            builder.Services.AddMonoApiKeyAuthentication(builder.Configuration);
+            builder.Services.AddMonoCustomerTenantAuthorization();
+            builder.Services.AddScoped<CustomerBranchRepository>();
             builder.Services.AddMonoOperationsAuthentication(builder.Configuration);
             builder.Services.AddSingleton(dataSource);
             builder.Services.AddScoped<MonoCustomerOperationsService>();
@@ -873,6 +876,7 @@ public sealed class MonoCustomerOperationsEndpointTests
             app.UseAuthorization();
             app.MapMonoCustomerOperationsEndpoints();
             app.MapMonoBranchOperationsEndpoints();
+            app.MapBranchEndpoints();
             app.MapMonoApiKeyOperationsEndpoints();
             await app.StartAsync();
             await using (app)
@@ -1614,6 +1618,36 @@ public sealed class MonoCustomerOperationsEndpointTests
                 var issuedKey = MonoApiKeyIssuer.Create(
                     customerId, ["branches.read"], issuedAt.AddDays(7), issuedAt);
                 await new PostgresApiKeyProvisioner(dataSource).CreateAsync(issuedKey.Credential);
+                using var foreignBranch = new HttpRequestMessage(HttpMethod.Post,
+                    $"/operations/v1/customers/{secondCustomerId}/branches")
+                {
+                    Content = JsonContent.Create(new
+                    {
+                        name = "Other synthetic merchant branch",
+                        reason = "verify tenant isolation during merchant onboarding"
+                    })
+                };
+                foreignBranch.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+                    "Bearer", CreateToken(signingKey, "admin-test", MonoOperationsRoles.Administrator));
+                using var foreignBranchResponse = await client.SendAsync(foreignBranch);
+                Assert.Equal(System.Net.HttpStatusCode.Created, foreignBranchResponse.StatusCode);
+                using var foreignBranchBody = System.Text.Json.JsonDocument.Parse(
+                    await foreignBranchResponse.Content.ReadAsStringAsync());
+                var foreignBranchId = foreignBranchBody.RootElement.GetProperty("branchId").GetString();
+                Assert.NotEqual(branchId, foreignBranchId);
+
+                // Exercise the standalone merchant portal's real connection entry point using only
+                // the one-time in-memory key from the existing issuer and provisioner.
+                using var anonymousMerchant = await client.GetAsync("/v1/branches");
+                Assert.Equal(System.Net.HttpStatusCode.Unauthorized, anonymousMerchant.StatusCode);
+                using var merchantBranches = new HttpRequestMessage(HttpMethod.Get, "/v1/branches");
+                merchantBranches.Headers.Add(MonoApiKeyDefaults.HeaderName, issuedKey.Value);
+                using var merchantBranchResponse = await client.SendAsync(merchantBranches);
+                Assert.Equal(System.Net.HttpStatusCode.OK, merchantBranchResponse.StatusCode);
+                using var merchantBranchBody = System.Text.Json.JsonDocument.Parse(
+                    await merchantBranchResponse.Content.ReadAsStringAsync());
+                var visibleBranch = Assert.Single(merchantBranchBody.RootElement.GetProperty("branches").EnumerateArray());
+                Assert.Equal(branchId, visibleBranch.GetProperty("branchId").GetString());
                 using var keyListRequest = new HttpRequestMessage(HttpMethod.Get, apiKeysPath);
                 keyListRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
                     "Bearer", CreateToken(signingKey, "admin-test", MonoOperationsRoles.Administrator));
@@ -1711,6 +1745,11 @@ public sealed class MonoCustomerOperationsEndpointTests
                 Assert.NotNull(storedCredential.RevokedAt);
                 Assert.False(ApiKeyCredentialVerifier.TryValidate(
                     issuedKey.Value, storedCredential, DateTimeOffset.UtcNow, out _));
+
+                using var merchantAfterRevoke = new HttpRequestMessage(HttpMethod.Get, "/v1/branches");
+                merchantAfterRevoke.Headers.Add(MonoApiKeyDefaults.HeaderName, issuedKey.Value);
+                using var deniedMerchantResponse = await client.SendAsync(merchantAfterRevoke);
+                Assert.Equal(System.Net.HttpStatusCode.Unauthorized, deniedMerchantResponse.StatusCode);
 
                 using var keyListAfterRevokeRequest = new HttpRequestMessage(HttpMethod.Get, apiKeysPath);
                 keyListAfterRevokeRequest.Headers.Authorization =
