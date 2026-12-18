@@ -392,6 +392,25 @@ public sealed class MissionLifecycleRepositoryTests(ITestOutputHelper output)
             Assert.Equal("OFFERED", pendingWithOffer.Items[0].ActiveOffer!.Status);
             Assert.Equal(created.Offer.ExpiresAt, pendingWithOffer.Items[0].ActiveOffer.ExpiresAt);
             Assert.False(pendingWithOffer.Items[0].ActiveOffer.DeadlinePassed);
+
+            // Advancing the clock between SQL filtering and projection must not
+            // make an active-only result label its own offer as expired.
+            var expiry = pendingWithOffer.Items[0].ActiveOffer.ExpiresAt!.Value;
+            var crossingClock = new DeadlineCrossingTimeProvider(expiry.AddSeconds(-1), expiry.AddSeconds(1));
+            var activeAtSnapshot = await new PostgresMissionDispatchQueueService(dataSource, crossingClock)
+                .ListAsync(20, true, MissionId, null, deadlinePassed: false);
+            var activeSnapshotOffer = Assert.Single(activeAtSnapshot!.Items).ActiveOffer;
+            Assert.NotNull(activeSnapshotOffer);
+            Assert.Equal(created.Offer.OfferId, activeSnapshotOffer.OfferId);
+            Assert.False(activeSnapshotOffer.DeadlinePassed);
+            Assert.Equal(1, crossingClock.ReadCount);
+
+            var exactDeadline = await new PostgresMissionDispatchQueueService(dataSource,
+                    new AdjustableTimeProvider(expiry))
+                .ListAsync(20, true, MissionId, null, deadlinePassed: true);
+            var expiredSnapshotOffer = Assert.Single(exactDeadline!.Items).ActiveOffer;
+            Assert.NotNull(expiredSnapshotOffer);
+            Assert.True(expiredSnapshotOffer.DeadlinePassed);
             var committedDeliveryAt = pendingWithOffer.Items[0].CommittedDeliveryAt;
             var dueByCommittedDelivery = await dispatchQueue.ListAsync(
                 20, true, MissionId, null, deliveryBefore: committedDeliveryAt);
@@ -934,6 +953,13 @@ public sealed class MissionLifecycleRepositoryTests(ITestOutputHelper output)
         createdEvent.Parameters.AddWithValue("customer_id", CustomerId);
         createdEvent.Parameters.AddWithValue("mission_id", MissionId);
         await createdEvent.ExecuteNonQueryAsync();
+    }
+
+    private sealed class DeadlineCrossingTimeProvider(DateTimeOffset before, DateTimeOffset after) : TimeProvider
+    {
+        public int ReadCount { get; private set; }
+
+        public override DateTimeOffset GetUtcNow() => ++ReadCount == 1 ? before : after;
     }
 
     private sealed class AdjustableTimeProvider(DateTimeOffset initial) : TimeProvider

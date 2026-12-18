@@ -252,7 +252,8 @@ public sealed class PostgresMissionDispatchQueueService(
                         reader.GetString(5), reader.GetString(6), reader.GetString(7),
                         reader.GetString(8), reader.GetFieldValue<DateTimeOffset>(9),
                         reader.IsDBNull(10) ? null : reader.GetFieldValue<DateTimeOffset>(10),
-                        !reader.IsDBNull(10) && reader.GetFieldValue<DateTimeOffset>(10) <= _timeProvider.GetUtcNow());
+                        // Keep row labels consistent with the SQL filter's captured snapshot.
+                        !reader.IsDBNull(10) && reader.GetFieldValue<DateTimeOffset>(10) <= asOf);
                 MissionDispatchQueueAttempt? latestAttempt = reader.IsDBNull(12)
                     ? null
                     : new MissionDispatchQueueAttempt(
