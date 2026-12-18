@@ -184,7 +184,9 @@ app.UseAuthorization();
 
 // Serve the Operations Console from the API origin so browser requests stay same-origin.
 app.UseDefaultFiles();
-app.UseStaticFiles();
+var staticContentTypes = new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider();
+staticContentTypes.Mappings[".webmanifest"] = "application/manifest+json";
+app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = staticContentTypes });
 
 // Liveness is process-only; readiness includes registered infrastructure dependencies.
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });

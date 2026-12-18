@@ -15,6 +15,14 @@ COPY src/Mono.MerchantPortal/ ./
 COPY src/Mono.MerchantMobile/ ../Mono.MerchantMobile/
 RUN npm run build -- --base /merchant/
 
+FROM node:24-alpine AS courier-build
+WORKDIR /courier
+COPY ["src/Mono.CourierMobile/package.json", "./package.json"]
+COPY ["src/Mono.CourierMobile/package-lock.json", "./package-lock.json"]
+RUN npm ci
+COPY src/Mono.CourierMobile/ ./
+RUN VITE_COURIER_DEMO_ENABLED=false npm run build -- --base /courier-app/ && rm -rf dist/figma
+
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
@@ -26,6 +34,7 @@ RUN dotnet restore "tools/Mono.DbMigrator/Mono.DbMigrator.csproj"
 COPY . .
 COPY --from=console-build /console/dist/ ./src/Mono.Api/wwwroot/
 COPY --from=merchant-build /frontends/Mono.MerchantPortal/dist/ ./src/Mono.Api/wwwroot/merchant/
+COPY --from=courier-build /courier/dist/ ./src/Mono.Api/wwwroot/courier-app/
 WORKDIR /src/src/Mono.Api
 RUN dotnet publish "Mono.Api.csproj" --configuration Release --no-restore --output /app/publish /p:UseAppHost=false
 WORKDIR /src

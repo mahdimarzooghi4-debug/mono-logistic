@@ -1,58 +1,56 @@
-const CACHE_NAME = 'mono-courier-shell-v1'
-const SHELL_URLS = ['/', '/offline.html', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png', '/icon.svg']
+const scope = new URL(self.registration.scope)
+const CACHE_PREFIX = 'mono-courier-static:' + scope.pathname + ':'
+const CACHE_NAME = CACHE_PREFIX + 'v2'
+const offline = new URL('offline.html', scope).href
+const icons = ['icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'icon.svg', 'manifest.webmanifest']
+const shellFiles = new Set([offline, ...icons.map(file => new URL(file, scope).href)])
+const staticDestinations = new Set(['script', 'style', 'image', 'font', 'manifest', 'worker'])
+const isStaticAsset = url => url.origin === scope.origin && !url.search && (shellFiles.has(url.href)
+  || (url.pathname.startsWith(scope.pathname + 'assets/')
+    && /^[a-zA-Z0-9._-]+\.(?:js|css|woff2?|png|svg|webp)$/.test(url.pathname.slice((scope.pathname + 'assets/').length))))
+
+async function fetchStatic(url) {
+  const response = await fetch(url, { credentials: 'omit', cache: 'no-store', redirect: 'error' })
+  if (!response.ok) throw new Error('Courier static resource unavailable')
+  return response
+}
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
-    await self.skipWaiting()
     const cache = await caches.open(CACHE_NAME)
-    const shell = await fetch('/')
-    if (!shell.ok) throw new Error('Courier application shell could not be cached')
-    await cache.put('/', shell.clone())
-    const html = await shell.text()
-    const buildAssets = [...html.matchAll(/(?:src|href)=["']([^"']+)["']/g)]
-      .map(match => new URL(match[1], self.location.origin))
-      .filter(url => url.origin === self.location.origin && /\.(?:js|css|webmanifest)$/.test(url.pathname))
-      .map(url => url.pathname + url.search)
-    await cache.addAll([...new Set([...SHELL_URLS, ...buildAssets])])
+    const shell = await fetchStatic(scope.href)
+    const html = await shell.clone().text()
+    const assets = [...html.matchAll(/(?:src|href)=["']([^"']+)["']/g)]
+      .map(match => new URL(match[1], scope)).filter(isStaticAsset).map(url => url.href)
+    await Promise.all([...new Set([...shellFiles, ...assets])].map(async url => cache.put(url, await fetchStatic(url))))
+    await cache.put(scope.href, shell)
+    await self.skipWaiting()
   })())
 })
 
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     const names = await caches.keys()
-    await Promise.all(names.filter(name => name.startsWith('mono-courier-shell-') && name !== CACHE_NAME).map(name => caches.delete(name)))
+    await Promise.all(names.filter(name => name.startsWith(CACHE_PREFIX) && name !== CACHE_NAME).map(name => caches.delete(name)))
     await self.clients.claim()
   })())
 })
 
 self.addEventListener('fetch', event => {
   const request = event.request
+  if (request.method !== 'GET') return
   const url = new URL(request.url)
-  if (request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/courier/')) return
-
-  if (request.mode === 'navigate') {
-    event.respondWith((async () => {
-      const cache = await caches.open(CACHE_NAME)
-      try {
-        const response = await fetch(request)
-        if (response.ok) await cache.put('/', response.clone())
-        return response
-      } catch {
-        return await cache.match('/') || await cache.match('/offline.html') || Response.error()
-      }
-    })())
-    return
-  }
-
-  if (!['script', 'style', 'image', 'font', 'manifest'].includes(request.destination)) return
+  if (url.origin !== scope.origin || url.search || url.pathname.startsWith('/courier/v1/')) return
+  const navigation = request.mode === 'navigate' && url.href === scope.href
+  if (!navigation && (!staticDestinations.has(request.destination) || !isStaticAsset(url))) return
   event.respondWith((async () => {
     const cache = await caches.open(CACHE_NAME)
-    const cached = await cache.match(request)
-    const update = fetch(request).then(async response => {
-      if (response.ok) await cache.put(request, response.clone())
+    try {
+      const response = await fetchStatic(url.href)
+      await cache.put(url.href, response.clone())
       return response
-    }).catch(() => undefined)
-    event.waitUntil(update.then(() => undefined))
-    return cached || await update || Response.error()
+    } catch {
+      return await cache.match(url.href) || (navigation ? await cache.match(offline) : undefined) || Response.error()
+    }
   })())
 })
