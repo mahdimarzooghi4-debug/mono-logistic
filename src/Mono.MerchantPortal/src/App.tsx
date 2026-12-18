@@ -28,6 +28,7 @@ type DeliveryRequest = {
 type DeliveryPage = { items: DeliveryRequest[]; next_cursor: string | null }
 type Quote = {
   quote_id: string
+  delivery_request_id: string
   version: number
   issued_at: string
   expires_at: string
@@ -39,6 +40,7 @@ type Quote = {
 }
 type PromiseRecord = {
   promise_id: string
+  delivery_request_id: string
   version: number
   committed_delivery_at: string
   outcome: string
@@ -46,6 +48,33 @@ type PromiseRecord = {
 type DeliveryDetail = DeliveryRequest & {
   quote: Quote | null
   promise: PromiseRecord | null
+}
+type MissionConfirmation = {
+  mission_id: string
+  delivery_request_id: string
+  quote_id: string
+  quote_version: number
+  promise_id: string
+  promise_version: number
+  status: string
+  committed_delivery_at: string
+}
+
+function reviewableOffer(detail: DeliveryDetail | null) {
+  if (!detail || detail.mission_id !== null) return null
+  const { quote, promise, delivery_request_id } = detail
+  if (!quote || !promise || quote.delivery_request_id !== delivery_request_id ||
+    promise.delivery_request_id !== delivery_request_id ||
+    typeof quote.quote_id !== 'string' || !quote.quote_id.trim() || quote.quote_id.length > 128 ||
+    typeof promise.promise_id !== 'string' || !promise.promise_id.trim() || promise.promise_id.length > 128 ||
+    !Number.isSafeInteger(quote.version) || quote.version < 1 ||
+    !Number.isSafeInteger(promise.version) || promise.version < 1 ||
+    !Number.isSafeInteger(quote.fare_toman) || quote.fare_toman <= 0 ||
+    quote.is_expired !== false || !(Date.parse(quote.expires_at) > Date.now()) ||
+    promise.outcome !== 'ACCEPTED' || !Number.isFinite(Date.parse(promise.committed_delivery_at))) return null
+  const fingerprint = JSON.stringify([delivery_request_id, quote.quote_id, quote.version,
+    promise.promise_id, promise.version, quote.fare_toman, quote.expires_at, promise.committed_delivery_at])
+  return { quote, promise, fingerprint }
 }
 type DeliveryTimelineEvent = {
   event_id: string
@@ -85,12 +114,17 @@ function statusText(value?: string | null) {
   return labels[value.toUpperCase()] || value
 }
 
+class MonoApiResponseError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string) { super(message) }
+}
+
 async function responseError(response: Response) {
   try {
     const body = (await response.json()) as ApiError
-    return body.error?.message || body.error?.code || `خطای سرور (${response.status})`
+    return new MonoApiResponseError(body.error?.message || body.error?.code ||
+      `خطای سرور (${response.status})`, response.status, body.error?.code)
   } catch {
-    return `پاسخ نامعتبر از سرور (${response.status})`
+    return new MonoApiResponseError(`پاسخ نامعتبر از سرور (${response.status})`, response.status)
   }
 }
 
@@ -105,7 +139,7 @@ async function api<T>(path: string, token: string, init?: RequestInit): Promise<
     },
     cache: 'no-store',
   })
-  if (!response.ok) throw new Error(await responseError(response))
+  if (!response.ok) throw await responseError(response)
   return await response.json() as T
 }
 
@@ -134,6 +168,9 @@ function App() {
   const [cancelOpen, setCancelOpen] = useState(false)
   const [cancelLoading, setCancelLoading] = useState(false)
   const [cancelError, setCancelError] = useState('')
+  const [confirmReview, setConfirmReview] = useState<string | null>(null)
+  const [confirmError, setConfirmError] = useState('')
+  const [confirmLoading, setConfirmLoading] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -143,6 +180,8 @@ function App() {
   const createKey = useRef<{ fingerprint: string; key: string } | null>(null)
   const cancelKey = useRef<{ missionId: string; key: string } | null>(null)
   const detailRequest = useRef(0)
+  const pendingConfirmations = useRef(new Map<string, { fingerprint: string; key: string }>())
+  const confirmationInFlight = useRef<object | null>(null)
 
   const pageSummary = useMemo(() => ({
     count: items.length,
@@ -222,6 +261,9 @@ function App() {
     setCancelOpen(false)
     setCancelError('')
     setCancelLoading(false)
+    setConfirmReview(null)
+    setConfirmError('')
+    setConfirmLoading(false)
     try {
       const loaded = await api<DeliveryDetail>(`/v1/delivery-requests/${encodeURIComponent(deliveryRequestId)}`, token)
       if (request !== detailRequest.current) return
@@ -230,6 +272,7 @@ function App() {
         throw new Error('پاسخ جزئیات به ارسال درخواستی تعلق ندارد.')
       }
       setDetail(loaded)
+      if (loaded.mission_id) pendingConfirmations.current.delete(deliveryRequestId)
       setTrackingInput(deliveryRequestId)
       setRecentTrackingIds((previous) => [loaded.delivery_request_id, ...previous.filter((id) => id !== loaded.delivery_request_id)].slice(0, 3))
       setUpdatedAt(new Date().toISOString())
@@ -261,6 +304,74 @@ function App() {
       }
     } finally {
       if (request === detailRequest.current) setLoading(false)
+    }
+  }
+
+  async function submitOfferConfirmation() {
+    if (!token || !detail || confirmationInFlight.current) return
+    const offer = reviewableOffer(detail)
+    if (!offer || offer.fingerprint !== confirmReview) {
+      setConfirmError('پیشنهاد دیگر معتبر نیست. جزئیات ارسال را دوباره بخوانید.')
+      return
+    }
+    const deliveryId = detail.delivery_request_id
+    const request = detailRequest.current
+    const pending = pendingConfirmations.current.get(deliveryId)
+    if (pending && pending.fingerprint !== offer.fingerprint) {
+      setConfirmError('نتیجهٔ تأیید قبلی روشن نیست. ابتدا وضعیت همان ارسال را دوباره بررسی کنید.')
+      return
+    }
+    let key: string
+    try {
+      if (!pending && pendingConfirmations.current.size >= 25) throw new Error('ابتدا وضعیت درخواست‌های قبلی را بررسی کنید.')
+      key = pending?.key ?? idempotencyKey()
+    } catch (cause) {
+      setConfirmError(cause instanceof Error ? cause.message : 'آماده‌سازی تأیید ناموفق بود.')
+      return
+    }
+    pendingConfirmations.current.set(deliveryId, { fingerprint: offer.fingerprint, key })
+    const flight = {}
+    confirmationInFlight.current = flight
+    setConfirmLoading(true)
+    setConfirmError('')
+    try {
+      const confirmed = await api<MissionConfirmation>(`/v1/delivery-requests/${encodeURIComponent(deliveryId)}/confirm`, token, {
+        method: 'POST',
+        headers: { 'Idempotency-Key': key },
+        body: JSON.stringify({ quote_id: offer.quote.quote_id, promise_version: offer.promise.version }),
+      })
+      if (request !== detailRequest.current) return
+      if (confirmed?.delivery_request_id !== deliveryId || !/^mis_[0-9a-f]{32}$/.test(confirmed.mission_id) ||
+        confirmed.status !== 'PROMISED' || confirmed.quote_id !== offer.quote.quote_id ||
+        confirmed.quote_version !== offer.quote.version || confirmed.promise_id !== offer.promise.promise_id ||
+        confirmed.promise_version !== offer.promise.version ||
+        Date.parse(confirmed.committed_delivery_at) !== Date.parse(offer.promise.committed_delivery_at)) {
+        throw new Error('پاسخ تأیید با پیشنهاد انتخاب‌شده مطابقت ندارد.')
+      }
+      setConfirmReview(null)
+      setConfirmLoading(false)
+      setNotice('تأیید پیشنهاد برای همین ارسال ثبت شد. تخصیص پیک هنوز تأیید نشده است.')
+      await openDetail(deliveryId)
+    } catch (cause) {
+      if (request === detailRequest.current) {
+        if (cause instanceof MonoApiResponseError && (
+          (cause.status === 422 && cause.code === 'QUOTE_EXPIRED') ||
+          (cause.status === 404 && (cause.code === 'QUOTE_NOT_FOUND' || cause.code === 'PROMISE_NOT_FOUND'))
+        )) {
+          // The API rejected this version before creating a mission.
+          pendingConfirmations.current.delete(deliveryId)
+          setConfirmReview(null)
+          await openDetail(deliveryId)
+          if (detailRequest.current === request + 1) {
+            setNotice('نسخهٔ قبلی قیمت یا تعهد دیگر معتبر نیست. پیشنهاد تازه باید دوباره بررسی شود.')
+          }
+        } else {
+          setConfirmError(cause instanceof Error ? cause.message : 'نتیجهٔ تأیید دریافت نشد؛ برای همان پیشنهاد دوباره تلاش کنید.')
+        }
+      }
+    } finally {
+      if (confirmationInFlight.current === flight) confirmationInFlight.current = null
+      if (request === detailRequest.current) setConfirmLoading(false)
     }
   }
 
@@ -405,6 +516,11 @@ function App() {
   function disconnect() {
     detailRequest.current++
     cancelKey.current = null
+    pendingConfirmations.current.clear()
+    confirmationInFlight.current = null
+    setConfirmReview(null)
+    setConfirmError('')
+    setConfirmLoading(false)
     setCancelOpen(false)
     setCancelLoading(false)
     setCancelError('')
@@ -619,6 +735,12 @@ function App() {
             events={trackingEvents}
             timelineMessage={timelineMessage}
             checkedAt={updatedAt}
+            confirmReview={confirmReview}
+            confirmError={confirmError}
+            confirmLoading={confirmLoading}
+            onReviewOffer={(fingerprint) => { setConfirmError(''); setConfirmReview(fingerprint) }}
+            onConfirmOffer={() => void submitOfferConfirmation()}
+            onRefreshOffer={() => void openDetail(detail.delivery_request_id)}
             onCancel={() => { setCancelError(''); setCancelOpen(true) }}
             onSupport={() => setSupportOpen(true)}
             onMissionDetails={() => document.getElementById('delivery-timeline')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
@@ -790,10 +912,14 @@ const eventLabels: Record<string, string> = {
   'mission.delivered': 'مرسوله تحویل شد', 'mission.failed': 'ارسال ناموفق بود', 'mission.cancelled': 'مأموریت لغو شد',
 }
 
-function DeliveryTrackingPage({ detail, events, timelineMessage, checkedAt, onCancel, onSupport, onMissionDetails }: {
+function DeliveryTrackingPage({ detail, events, timelineMessage, checkedAt, onCancel, onSupport, onMissionDetails,
+  confirmReview, confirmError, confirmLoading, onReviewOffer, onConfirmOffer, onRefreshOffer }: {
   detail: DeliveryDetail; events: DeliveryTimelineEvent[]; timelineMessage: string; checkedAt: string | null
   onCancel: () => void; onSupport: () => void; onMissionDetails: () => void
+  confirmReview: string | null; confirmError: string; confirmLoading: boolean
+  onReviewOffer: (fingerprint: string | null) => void; onConfirmOffer: () => void; onRefreshOffer: () => void
 }) {
+  const offer = reviewableOffer(detail)
   const canCancel = Boolean(detail.mission_id && ['PROMISED', 'SEARCHING_COURIER', 'COURIER_ASSIGNED', 'ARRIVED_PICKUP'].includes((detail.mission_status || '').toUpperCase()))
   const latestEvent = events.at(-1)
   return <main className="delivery-detail-page" dir="rtl">
@@ -820,6 +946,21 @@ function DeliveryTrackingPage({ detail, events, timelineMessage, checkedAt, onCa
           <SummaryLine label="شماره سفارش" value={detail.external_reference || '—'} /><SummaryLine label="شناسه ارسال" value={detail.delivery_request_id} /><SummaryLine label="شناسه مأموریت" value={detail.mission_id || 'هنوز ایجاد نشده'} /><SummaryLine label="کرایه ثبت‌شده" value={detail.quote ? `${money.format(detail.quote.fare_toman)} تومان` : 'در API موجود نیست'} /><SummaryLine label="زمان تحویل" value={formatDate(detail.committed_delivery_at)} />
         </section>
         <section className="panel delivery-recipient-panel"><div className="panel-heading"><div><span className="eyebrow">مرسوله</span><h2>گیرنده و بسته</h2></div></div><p>نام و تماس گیرنده، نشانی مقصد و مشخصات بسته در پاسخ API جزئیات ارسال ارائه نمی‌شوند.</p></section>
+        {!detail.mission_id && <section className="panel delivery-actions-panel" aria-label="قیمت و زمان پیشنهادی">
+          <h2>قیمت و زمان پیشنهادی</h2>
+          {offer ? <>
+            <SummaryLine label="کرایه" value={`${money.format(offer.quote.fare_toman)} تومان`} />
+            <SummaryLine label="زمان تحویل" value={formatDate(offer.promise.committed_delivery_at)} />
+            <SummaryLine label="اعتبار پیشنهاد" value={formatDate(offer.quote.expires_at)} />
+            {confirmReview === offer.fingerprint ? <>
+              <p>با تأیید شما، درخواست برای این قیمت و زمان ثبت می‌شود. این تأیید به معنی تخصیص پیک نیست.</p>
+              <button className="primary-button" disabled={confirmLoading} onClick={onConfirmOffer}>{confirmLoading ? 'در حال ثبت…' : 'تأیید قیمت و زمان تحویل'}</button>
+              <button className="secondary-button" disabled={confirmLoading} onClick={() => onReviewOffer(null)}>بازگشت</button>
+            </> : <button className="primary-button" disabled={confirmLoading} onClick={() => onReviewOffer(offer.fingerprint)}>بررسی و تأیید پیشنهاد</button>}
+          </> : <p>هنوز قیمت و زمان تحویلِ معتبر و قابل تأیید برای این ارسال ثبت نشده است.</p>}
+          {confirmError && <p className="inline-error" role="alert">{confirmError}</p>}
+          <button className="link-button" disabled={confirmLoading} onClick={onRefreshOffer}>بازخوانی پیشنهاد</button>
+        </section>}
         <section className="panel delivery-actions-panel"><div className="panel-heading"><div><span className="eyebrow">اقدام‌ها</span><h2>کمک و پیگیری</h2></div></div>
           <p>آخرین بررسی این صفحه: {formatDate(checkedAt)}{latestEvent ? ` · شناسه رویداد: ${latestEvent.event_id}` : ''}</p>
           <button className="secondary-button" disabled={!canCancel} onClick={onCancel}>درخواست لغو مأموریت</button>
