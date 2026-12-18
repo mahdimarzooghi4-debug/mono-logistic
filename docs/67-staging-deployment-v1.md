@@ -12,6 +12,12 @@ The container runs the migrator only when MONO_AUTO_MIGRATE=true. The staging Bl
 
 The final Docker image runs as a non-root numeric user. Mono CI checks the image's configured UID before starting it with the disposable Stage database.
 
+## Backup and recovery acceptance
+
+The disposable CI container test streams a logical PostgreSQL backup to a separate empty database without retaining a dump file, then stops the source API and verifies the source database denies connections. A second instance of the same image starts with migrations disabled and validates the restored request, branch scope and key revocation. This is a fixture recovery test, not an operator backup service or a promise of recovery time or data-loss tolerance.
+
+Before a destination launch, assign a backup owner and select an approved private encrypted destination, retention, recovery objectives and restore drill. Record the image reference, schema migration checksums, and PostgreSQL versions. Do not copy production data into public CI. In an isolated recovery target, verify readiness and scoped application reads before considering cutover.
+
 ## Health checks
 
 - /health/live reports process liveness without requiring PostgreSQL.

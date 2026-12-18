@@ -41,6 +41,7 @@ const shells = [
 ]
 let step = 'verify isolated CI environment'
 let browser
+let installedRequestId
 try {
   assert(process.env.GITHUB_ACTIONS === 'true' && process.env.MONO_CONTAINER_BROWSER_SMOKE === 'true')
   assert(process.env.MONO_BROWSER_TOOLS_DIR)
@@ -101,6 +102,7 @@ try {
           assert.equal(created.route_location_coordinates_status, 'CoordinatesPending')
           const id = created.delivery_request_id
           assert(/^drq_[0-9a-f]{32}$/.test(id))
+          installedRequestId = id
           await page.getByRole('status').filter({ hasText: id }).waitFor()
           const body = createdResponse.request().postDataJSON()
           const headers = await createdResponse.request().allHeaders()
@@ -161,6 +163,64 @@ try {
   postgres("UPDATE customer_api_keys SET revoked_at=now() WHERE key_id='" + keyId + "';")
   for (const shell of shells) await checkShell(shell, 401)
   console.log('PASS: packaged web/mobile merchant browser, own branch only, no credential persistence, revoked key denied')
+
+  step = 'verify isolated database restore target'
+  const pgContainer = process.env.MONO_SMOKE_PG_CONTAINER_ID
+  assert(/^[0-9a-f]{12,64}$/.test(pgContainer ?? '') && installedRequestId)
+  const restoredDb = 'mono_container_restore_test'
+  const recoveryOrigin = 'http://127.0.0.1:10002'
+  const dockerSync = (...args) => {
+    const result = spawnSync('docker', args, { stdio: 'ignore', timeout: 30000 })
+    assert.equal(result.status, 0)
+  }
+  step = 'stream synthetic source backup into a clean disposable database'
+  dockerSync('exec', pgContainer, 'createdb', '-U', 'mono', restoredDb)
+  const restore = spawnSync('bash', ['-euo', 'pipefail', '-c',
+    'docker exec "$1" pg_dump -U mono -Fc "$2" | docker exec -i "$1" pg_restore -U mono --exit-on-error --no-owner --no-acl -d "$3"', 'mono-fixture-restore', pgContainer, db, restoredDb],
+    { stdio: 'ignore', timeout: 60000 })
+  assert.equal(restore.status, 0)
+
+  step = 'stop source API and block connections to the source database'
+  dockerSync('stop', 'mono-container-stage-smoke')
+  dockerSync('exec', pgContainer, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'mono', '-d', 'postgres',
+    '-c', 'ALTER DATABASE mono_container_stage_test WITH ALLOW_CONNECTIONS false;')
+  const sourceConnection = spawnSync('docker', ['exec', pgContainer, 'psql', '-X', '-U', 'mono', '-d', db, '-c', 'select 1'],
+    { stdio: 'ignore', timeout: 10000 })
+  assert.equal(sourceConnection.status, 2, 'source database must deny connections')
+  const sourceApi = await fetch(origin + '/health/live', { signal: AbortSignal.timeout(3000) }).then(() => true, () => false)
+  assert.equal(sourceApi, false, 'source API must be stopped')
+
+  step = 'install same image against restored data with the migrator disabled'
+  dockerSync('run', '--detach', '--name', 'mono-container-restore-smoke', '--network', 'host',
+    '--env', 'ASPNETCORE_ENVIRONMENT=Staging', '--env', 'PORT=10002', '--env', 'MONO_AUTO_MIGRATE=false',
+    '--env', 'ConnectionStrings__Mono=Host=127.0.0.1;Port=5432;Username=mono;Password=mono;Database=' + restoredDb,
+    'mono-api:ci')
+  let ready = false
+  for (let attempt = 0; attempt < 30 && !ready; attempt++) {
+    ready = await fetch(recoveryOrigin + '/health/ready', { signal: AbortSignal.timeout(1000) })
+      .then(response => response.status === 200, () => false)
+    if (!ready) await new Promise(done => setTimeout(done, 1000))
+  }
+  assert(ready)
+  const readRestored = (path, credential) => fetch(recoveryOrigin + path, {
+    headers: { 'X-Mono-API-Key': credential }, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000),
+  })
+  step = 'verify restored exact request, merchant isolation, and saved revocation'
+  const branchResponse = await readRestored('/v1/branches', readerKey)
+  assert.equal(branchResponse.status, 200)
+  const branches = await branchResponse.json()
+  assert.deepEqual(branches.branches.map(branch => branch.branchId), [branchId])
+  const restoredResponse = await readRestored(deliveryPath + '/' + installedRequestId, readerKey)
+  assert.equal(restoredResponse.status, 200)
+  const restored = await restoredResponse.json()
+  assert.equal(restored.delivery_request_id, installedRequestId)
+  assert.equal(restored.external_reference, syntheticReference)
+  assert.equal(restored.status, 'RECEIVED')
+  assert.equal(restored.quote, null)
+  assert.equal(restored.promise, null)
+  assert.equal(restored.mission_id, null)
+  assert.equal((await readRestored('/v1/branches', key)).status, 401)
+  console.log('PASS: restored disposable database boots without source or migrations; exact merchant intake, isolation and key revocation survive')
 } catch {
   // Do not print browser API errors, page traces, raw request headers or database output.
   console.error('Merchant browser smoke failed at: ' + step)
