@@ -393,6 +393,22 @@ public sealed class MissionLifecycleRepositoryTests(ITestOutputHelper output)
             Assert.Equal(created.Offer.ExpiresAt, pendingWithOffer.Items[0].ActiveOffer.ExpiresAt);
             Assert.False(pendingWithOffer.Items[0].ActiveOffer.DeadlinePassed);
 
+            // The operations console consumes these exact serialized wire names,
+            // not the CLR property names of the repository records.
+            using (var serialized = System.Text.Json.JsonDocument.Parse(
+                System.Text.Json.JsonSerializer.Serialize(pendingWithOffer)))
+            {
+                var page = serialized.RootElement;
+                Assert.Equal(System.Text.Json.JsonValueKind.Null, page.GetProperty("next_cursor").ValueKind);
+                var row = page.GetProperty("items")[0];
+                Assert.Equal(MissionId, row.GetProperty("mission_id").GetString());
+                Assert.Equal("upcoming", row.GetProperty("delivery_window_state").GetString());
+                var pendingOffer = row.GetProperty("active_offer");
+                Assert.Equal(courierId, pendingOffer.GetProperty("courier_id").GetString());
+                Assert.Equal("OFFERED", pendingOffer.GetProperty("status").GetString());
+                Assert.False(pendingOffer.GetProperty("deadline_passed").GetBoolean());
+            }
+
             // Advancing the clock between SQL filtering and projection must not
             // make an active-only result label its own offer as expired.
             var expiry = pendingWithOffer.Items[0].ActiveOffer.ExpiresAt!.Value;
