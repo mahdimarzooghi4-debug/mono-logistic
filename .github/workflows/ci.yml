@@ -102,12 +102,21 @@ jobs:
             exit 1
           fi
           PGPASSWORD=mono createdb --host=localhost --port=5432 --username=mono mono_container_stage_test
+          fixture_tls="$(mktemp -d "$RUNNER_TEMP/mono-ops-tls.XXXXXX")"
+          trap 'docker rm -f mono-container-stage-smoke >/dev/null 2>&1 || true; rm -rf "$fixture_tls"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -sha256 -subj '/CN=mono-ops-test-fixture' \
+            -addext 'subjectAltName=IP:127.0.0.1' -keyout "$fixture_tls/server.key" \
+            -out "$fixture_tls/ca.pem" 2>/dev/null
+          chmod 644 "$fixture_tls/ca.pem"
           docker run --detach --name mono-container-stage-smoke --network host \
             --env ASPNETCORE_ENVIRONMENT=Staging \
             --env MONO_AUTO_MIGRATE=true \
             --env "ConnectionStrings__Mono=$ConnectionStrings__Mono" \
+            --env MonoOperations__Authority=https://127.0.0.1:10001 \
+            --env MonoOperations__Audience=mono-ops-disposable-smoke \
+            --mount "type=bind,source=$fixture_tls/ca.pem,target=/run/mono-fixture/ca.pem,readonly" \
+            --env SSL_CERT_FILE=/run/mono-fixture/ca.pem \
             mono-api:ci
-          trap 'docker rm -f mono-container-stage-smoke >/dev/null 2>&1 || true' EXIT
           for attempt in $(seq 1 60); do
             if MONO_STAGE_BASE_URL=http://127.0.0.1:10000 tools/stage-smoke.sh; then
               base=http://127.0.0.1:10000
@@ -144,6 +153,8 @@ jobs:
               echo "PASS: scoped courier shell, manifest and worker; root worker absent and session API denied"
               MONO_CONTAINER_BROWSER_SMOKE=true MONO_BROWSER_TOOLS_DIR="$RUNNER_TEMP/mono-browser" \
                 PGPASSWORD=mono node tools/merchant-browser-smoke.mjs
+              MONO_CONTAINER_BROWSER_SMOKE=true MONO_BROWSER_TOOLS_DIR="$RUNNER_TEMP/mono-browser" \
+                MONO_OPS_FIXTURE_TLS_DIR="$fixture_tls" PGPASSWORD=mono node tools/ops-browser-smoke.mjs
               exit 0
             fi
             sleep 1
