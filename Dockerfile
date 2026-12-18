@@ -6,6 +6,14 @@ RUN npm ci
 COPY src/Mono.OperationsConsole/ ./
 RUN npm run build
 
+FROM node:24-alpine AS merchant-build
+WORKDIR /merchant
+COPY ["src/Mono.MerchantPortal/package.json", "./package.json"]
+COPY ["src/Mono.MerchantPortal/package-lock.json", "./package-lock.json"]
+RUN npm ci
+COPY src/Mono.MerchantPortal/ ./
+RUN npm run build -- --base /merchant/
+
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
@@ -16,6 +24,7 @@ RUN dotnet restore "tools/Mono.DbMigrator/Mono.DbMigrator.csproj"
 
 COPY . .
 COPY --from=console-build /console/dist/ ./src/Mono.Api/wwwroot/
+COPY --from=merchant-build /merchant/dist/ ./src/Mono.Api/wwwroot/merchant/
 WORKDIR /src/src/Mono.Api
 RUN dotnet publish "Mono.Api.csproj" --configuration Release --no-restore --output /app/publish /p:UseAppHost=false
 WORKDIR /src
