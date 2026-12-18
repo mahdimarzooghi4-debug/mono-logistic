@@ -15,6 +15,14 @@ const keySuffix = hex(8)
 const keyId = 'key_' + keySuffix
 const key = 'mono_live_' + keySuffix + '_' + hex(32)
 const hash = createHash('sha256').update(key).digest('hex')
+const readerSuffix = hex(8)
+const readerId = 'key_' + readerSuffix
+const readerKey = 'mono_live_' + readerSuffix + '_' + hex(32)
+const readerHash = createHash('sha256').update(readerKey).digest('hex')
+const syntheticReference = 'synthetic-browser-' + hex(8)
+const deniedBranchReference = 'synthetic-foreign-' + hex(8)
+const deniedScopeReference = 'synthetic-read-only-' + hex(8)
+const deliveryPath = '/v1/delivery-requests'
 const ownName = 'Synthetic smoke own branch'
 const foreignName = 'Synthetic smoke foreign branch'
 
@@ -44,7 +52,7 @@ try {
     'BEGIN;',
     "INSERT INTO customers (customer_id, legal_name, status, customer_type, default_channel, default_currency, created_at) VALUES ('" + customerId + "', 'Synthetic smoke merchant', 'ACTIVE', 'MERCHANT', 'B2B_API', 'IRT', now()), ('" + foreignId + "', 'Other synthetic merchant', 'ACTIVE', 'MERCHANT', 'B2B_API', 'IRT', now());",
     "INSERT INTO branches (branch_id, customer_id, name, status) VALUES ('" + branchId + "', '" + customerId + "', '" + ownName + "', 'ACTIVE'), ('" + foreignBranchId + "', '" + foreignId + "', '" + foreignName + "', 'ACTIVE');",
-    "INSERT INTO customer_api_keys (key_id, customer_id, secret_hash, scopes, expires_at) VALUES ('" + keyId + "', '" + customerId + "', '" + hash + "', ARRAY['branches.read', 'delivery-requests.read'], now() + interval '10 minutes');",
+    "INSERT INTO customer_api_keys (key_id, customer_id, secret_hash, scopes, expires_at) VALUES ('" + keyId + "', '" + customerId + "', '" + hash + "', ARRAY['branches.read', 'delivery-requests.read', 'delivery-requests.write'], now() + interval '10 minutes'), ('" + readerId + "', '" + customerId + "', '" + readerHash + "', ARRAY['branches.read', 'delivery-requests.read'], now() + interval '10 minutes');",
     'COMMIT;',
   ].join('\n'))
   step = 'launch isolated browser'
@@ -53,9 +61,13 @@ try {
     step = shell.path + ' connect and check scoped response ' + expectedStatus
     const context = await browser.newContext({ viewport: shell.viewport, serviceWorkers: 'block' })
     try {
+      const exerciseIntake = expectedStatus === 200 && shell.path === '/merchant/'
       await context.route('**/*', route => {
-        const url = new URL(route.request().url())
-        return url.origin === origin && route.request().method() === 'GET' ? route.continue() : route.abort()
+        const req = route.request()
+        const url = new URL(req.url())
+        const allowed = req.method() === 'GET' || (exerciseIntake && req.method() === 'POST'
+          && url.pathname === deliveryPath && !url.search)
+        return url.origin === origin && allowed ? route.continue() : route.abort()
       })
       const page = await context.newPage()
       await page.goto(origin + shell.path)
@@ -71,6 +83,65 @@ try {
         assert.deepEqual(result.branches.map(branch => branch.branchId), [branchId])
         await page.getByText(ownName, { exact: true }).first().waitFor({ state: 'visible' })
         assert.equal(await page.getByText(foreignName, { exact: true }).count(), 0)
+        if (exerciseIntake) {
+          step = 'desktop form submits an own-branch fictional address-only request'
+          await page.getByRole('button', { name: 'ارسال جدید', exact: true }).click()
+          const branchSelect = page.locator('select[name="branch_id"]')
+          assert.equal(await branchSelect.locator('option[value="' + foreignBranchId + '"]').count(), 0)
+          await branchSelect.selectOption(branchId)
+          await page.locator('input[name="pickup_address"]').fill('Synthetic address only, origin fixture')
+          await page.locator('input[name="dropoff_address"]').fill('Synthetic address only, destination fixture')
+          await page.locator('input[name="external_reference"]').fill(syntheticReference)
+          const creation = page.waitForResponse(item => item.url() === origin + deliveryPath && item.request().method() === 'POST')
+          await page.getByRole('button', { name: 'ثبت درخواست برای بررسی', exact: true }).click()
+          const createdResponse = await creation
+          assert.equal(createdResponse.status(), 200)
+          const created = await createdResponse.json()
+          assert.equal(created.status, 'RECEIVED')
+          assert.equal(created.route_location_coordinates_status, 'CoordinatesPending')
+          const id = created.delivery_request_id
+          assert(/^drq_[0-9a-f]{32}$/.test(id))
+          await page.getByRole('status').filter({ hasText: id }).waitFor()
+          const body = createdResponse.request().postDataJSON()
+          const headers = await createdResponse.request().allHeaders()
+          assert(headers['x-mono-api-key'] === key && !headers.authorization)
+          assert(headers['idempotency-key'] && body.branch_id === branchId && !body.pickup.latitude && !body.dropoff.latitude)
+          async function postSameOrigin(payload, credential, idem) {
+            return page.evaluate(async ({ path, payload, credential, idem }) => {
+              const res = await fetch(path, {
+                method: 'POST', cache: 'no-store', redirect: 'error',
+                headers: { 'Content-Type': 'application/json', 'X-Mono-API-Key': credential, 'Idempotency-Key': idem },
+                body: JSON.stringify(payload),
+              })
+              return { status: res.status, body: await res.json().catch(() => null) }
+            }, { path: deliveryPath, payload, credential, idem })
+          }
+          step = 'replay same request and verify scope and branch protection'
+          const replay = await postSameOrigin(body, key, headers['idempotency-key'])
+          assert.equal(replay.status, 200)
+          assert.equal(replay.body.delivery_request_id, id)
+          const deniedBranch = await postSameOrigin({ ...body, branch_id: foreignBranchId, external_reference: deniedBranchReference }, key, hex(16))
+          assert.equal(deniedBranch.status, 404)
+          assert.equal(deniedBranch.body.error.code, 'BRANCH_NOT_FOUND')
+          const deniedScope = await postSameOrigin({ ...body, external_reference: deniedScopeReference }, readerKey, hex(16))
+          assert.equal(deniedScope.status, 403)
+
+          step = 'prove one intake and no quote, promise, mission or outbox side effects'
+          // All interpolations here are validated synthetic IDs or internally generated fixture labels.
+          postgres(
+            "DO $smoke$ BEGIN " +
+            "IF (SELECT count(*) FROM delivery_requests WHERE customer_id = '" + customerId +
+            "' AND external_reference IN ('" + syntheticReference + "','" + deniedBranchReference + "','" + deniedScopeReference +
+            "')) <> 1 OR NOT EXISTS (SELECT 1 FROM delivery_requests WHERE delivery_request_id='" + id +
+            "' AND customer_id='" + customerId + "' AND branch_id='" + branchId + "' AND status='RECEIVED') " +
+            "OR EXISTS (SELECT 1 FROM delivery_quote_versions WHERE delivery_request_id='" + id +
+            "') OR EXISTS (SELECT 1 FROM promises WHERE delivery_request_id='" + id +
+            "') OR EXISTS (SELECT 1 FROM missions WHERE delivery_request_id='" + id +
+            "') OR EXISTS (SELECT 1 FROM outbox_events WHERE customer_id='" + customerId +
+            "') THEN RAISE EXCEPTION 'synthetic intake state check failed'; END IF; END $smoke$;"
+          )
+          console.log('PASS: packaged merchant intake, same-key replay, denied foreign branch and read-only key, no quote/promise/mission')
+        }
         // Reload forces re-entry; the credential must not persist to storage or URL.
         assert(await scalarStorageEmpty(page))
         assert.equal(page.url(), origin + shell.path)
