@@ -78,6 +78,73 @@ describe('merchant portal delivery flow', () => {
     expect(fetchMock).toHaveBeenCalledWith(`/v1/delivery-requests/${requestId}/timeline`, expect.objectContaining({ cache: 'no-store' }))
   })
 
+  it.each(['ready', 'expired', 'foreign promise'])('keeps merchant confirmation explicit and tied to the exact offer (%s)', async (mode) => {
+    const deliveryId = `drq_${'1'.repeat(32)}`
+    const missionId = `mis_${'2'.repeat(32)}`
+    const commitment = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+    const quote = {
+      delivery_request_id: deliveryId, quote_id: 'quote-fixture', version: 3, is_expired: mode === 'expired',
+      expires_at: new Date(Date.now() + (mode === 'expired' ? -60_000 : 60_000)).toISOString(), fare_toman: 30000,
+    }
+    const promise = {
+      delivery_request_id: mode === 'foreign promise' ? `drq_${'3'.repeat(32)}` : deliveryId,
+      promise_id: 'promise-fixture', version: 2, outcome: 'ACCEPTED', committed_delivery_at: commitment,
+    }
+    const confirms: { key: string | null; body: string }[] = []
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/v1/branches') return Response.json({ branches: [] })
+      if (url === '/v1/delivery-requests?page_size=25') return Response.json({ items: [], next_cursor: null })
+      if (url === `/v1/delivery-requests/${deliveryId}`) {
+        const confirmed = confirms.length >= 2
+        return Response.json({ delivery_request_id: deliveryId, external_reference: 'SHOP-ORDER-ONE', status: 'RECEIVED',
+          created_at: '2026-10-23T10:00:00Z', mission_id: confirmed ? missionId : null,
+          mission_status: confirmed ? 'PROMISED' : null, committed_delivery_at: confirmed ? commitment : null,
+          quote, promise })
+      }
+      if (url === `/v1/delivery-requests/${deliveryId}/timeline`) return Response.json({ delivery_request_id: deliveryId, events: [] })
+      if (url === `/v1/missions/${missionId}/timeline`) return Response.json({ mission_id: missionId, events: [] })
+      if (url === `/v1/delivery-requests/${deliveryId}/confirm`) {
+        expect(init?.method).toBe('POST')
+        confirms.push({ key: new Headers(init?.headers).get('Idempotency-Key'), body: String(init?.body) })
+        if (confirms.length === 1) return Response.json({ error: { message: 'پاسخ آزمایشی نرسید' } }, { status: 503 })
+        return Response.json({ delivery_request_id: deliveryId, mission_id: missionId, quote_id: quote.quote_id,
+          quote_version: quote.version, promise_id: promise.promise_id, promise_version: promise.version,
+          status: 'PROMISED', committed_delivery_at: commitment })
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('crypto', { randomUUID: () => 'fixed-confirmation-test-key' })
+    const user = userEvent.setup()
+    render(<App />)
+    await user.type(screen.getByLabelText('کلید API'), 'customer-key-for-test')
+    await user.click(screen.getByRole('button', { name: 'اتصال به پنل' }))
+    const tracking = await screen.findByLabelText('شناسهٔ ارسال یا مأموریت')
+    await user.type(tracking, deliveryId)
+    await user.click(screen.getByRole('button', { name: 'جست‌وجو' }))
+    await user.click(await screen.findByRole('button', { name: 'باز کردن جزئیات ارسال' }))
+    expect(await screen.findByRole('region', { name: 'قیمت و زمان پیشنهادی' })).toBeInTheDocument()
+    expect(confirms).toHaveLength(0)
+    if (mode !== 'ready') {
+      expect(screen.queryByRole('button', { name: 'بررسی و تأیید پیشنهاد' })).not.toBeInTheDocument()
+      return
+    }
+
+    await user.click(await screen.findByRole('button', { name: 'بررسی و تأیید پیشنهاد' }))
+    expect(confirms).toHaveLength(0)
+    await user.click(screen.getByRole('button', { name: 'تأیید قیمت و زمان تحویل' }))
+    expect(await screen.findByText('پاسخ آزمایشی نرسید')).toBeInTheDocument()
+    expect(confirms).toHaveLength(1)
+    await user.click(screen.getByRole('button', { name: 'تأیید قیمت و زمان تحویل' }))
+    expect(await screen.findByText(/تخصیص پیک هنوز تأیید نشده/)).toBeInTheDocument()
+    expect(confirms).toHaveLength(2)
+    expect(confirms[0].key).toBe('fixed-confirmation-test-key')
+    expect(JSON.parse(confirms[0].body)).toEqual({ quote_id: quote.quote_id, promise_version: promise.version })
+    expect(confirms[1]).toEqual(confirms[0])
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'بررسی و تأیید پیشنهاد' })).not.toBeInTheDocument())
+  })
+
   it('keeps merchant tracking status and operations events bound to the selected delivery', async () => {
     const acceptedId = `drq_${'1'.repeat(32)}`
     const unavailableId = `drq_${'2'.repeat(32)}`
