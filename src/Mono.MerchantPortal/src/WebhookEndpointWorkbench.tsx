@@ -41,7 +41,7 @@ export default function WebhookEndpointWorkbench({ token, onBack }: { token: str
     try {
       const query = new URLSearchParams({ limit: '50' })
       if (cursor) query.set('cursor', cursor)
-      const response = await fetch(`/v1/webhook-endpoints?${query}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, cache: 'no-store' })
+      const response = await fetch(`/v1/webhook-endpoints?${query}`, { headers: { 'X-Mono-API-Key': token, Accept: 'application/json' }, cache: 'no-store', redirect: 'error' })
       if (!response.ok) throw new Error(await readError(response))
       const result = await response.json() as { items?: Endpoint[]; next_cursor?: string | null }
       if (!Array.isArray(result.items)) throw new Error('پاسخ API فهرست Endpoint با قرارداد سازگار نیست.')
@@ -66,7 +66,7 @@ export default function WebhookEndpointWorkbench({ token, onBack }: { token: str
     if (selectedEvents.length === 0) { setError('حداقل یک رویداد انتخاب کنید.'); return }
     setBusy(true); setError(''); setNotice('')
     try {
-      const response = await fetch('/v1/webhook-endpoints', { method: 'POST', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ url: url.trim(), events: selectedEvents }), cache: 'no-store' })
+      const response = await fetch('/v1/webhook-endpoints', { method: 'POST', headers: { 'X-Mono-API-Key': token, Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ url: url.trim(), events: selectedEvents }), cache: 'no-store', redirect: 'error' })
       if (!response.ok) throw new Error(await readError(response))
       const result = await response.json() as { endpoint_id: string; signing_secret: string }
       if (!result.endpoint_id || !result.signing_secret) throw new Error('ثبت انجام شد اما secret یک‌باره در پاسخ نبود. فهرست را تازه کنید و با پشتیبانی تماس بگیرید؛ secret را دوباره صادر نکنید.')
@@ -83,7 +83,7 @@ export default function WebhookEndpointWorkbench({ token, onBack }: { token: str
     setBusy(true); setError(''); setNotice('')
     try {
       const path = `/v1/webhook-endpoints/${encodeURIComponent(action.endpoint.endpoint_id)}/${action.kind === 'disable' ? 'disable' : 'rotate-secret'}`
-      const response = await fetch(path, { method: 'POST', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, cache: 'no-store' })
+      const response = await fetch(path, { method: 'POST', headers: { 'X-Mono-API-Key': token, Accept: 'application/json' }, cache: 'no-store', redirect: 'error' })
       if (!response.ok) throw new Error(await readError(response))
       if (action.kind === 'rotate') {
         const result = await response.json() as { endpoint_id: string; signing_secret: string }
@@ -101,7 +101,7 @@ export default function WebhookEndpointWorkbench({ token, onBack }: { token: str
     try {
       const query = new URLSearchParams({ limit: '50' })
       if (cursor) query.set('cursor', cursor)
-      const response = await fetch(`/v1/webhook-endpoints/${encodeURIComponent(endpoint.endpoint_id)}/audit?${query}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, cache: 'no-store' })
+      const response = await fetch(`/v1/webhook-endpoints/${encodeURIComponent(endpoint.endpoint_id)}/audit?${query}`, { headers: { 'X-Mono-API-Key': token, Accept: 'application/json' }, cache: 'no-store', redirect: 'error' })
       if (!response.ok) throw new Error(await readError(response))
       const result = await response.json() as { items?: LifecycleEvent[]; next_cursor?: string | null }
       if (!Array.isArray(result.items)) throw new Error('پاسخ سابقهٔ Endpoint با قرارداد API سازگار نیست.')

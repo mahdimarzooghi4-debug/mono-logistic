@@ -38,9 +38,9 @@ function statusText(value?: string | null) {
 async function api<T>(path: string, token: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
-    headers: { Accept: 'application/json', Authorization: `Bearer ${token}`,
+    headers: { Accept: 'application/json', 'X-Mono-API-Key': token,
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
-    cache: 'no-store',
+    cache: 'no-store', redirect: 'error',
   })
   if (!response.ok) {
     let reason = `خطای سرور (${response.status})`
