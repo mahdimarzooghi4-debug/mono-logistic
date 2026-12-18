@@ -13,7 +13,8 @@ permissions:
 jobs:
   dotnet:
     name: .NET build and tests
-    runs-on: ubuntu-latest
+    # Match the explicitly pinned browser tool's supported host distribution.
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:18
