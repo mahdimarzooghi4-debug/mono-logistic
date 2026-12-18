@@ -17,7 +17,8 @@ The final Docker image runs as a non-root numeric user. Mono CI checks the image
 - /health/live reports process liveness without requiring PostgreSQL.
 - /health/ready checks PostgreSQL connectivity and reports unhealthy when the database cannot be reached.
 - `/` serves the compiled Operations Console from the same origin as `/operations/*`, avoiding browser CORS configuration. API authorization remains enforced by the API endpoints.
-- `/merchant/` serves the compiled Merchant Portal; `/merchant` redirects to the trailing-slash URL. The existing mobile merchant web build at `/merchant/mobile/` is included; this is not the courier app. Only production build assets are copied. The portal continues to use the same-origin `/v1/*` API with a scoped credential in memory; packaging does not enable merchant signup, pricing, or dispatch. The courier PWA is not served by this image.
+- `/merchant/` serves the compiled Merchant Portal; `/merchant` redirects to the trailing-slash URL. The existing mobile merchant web build at `/merchant/mobile/` is included; this is not the courier app. Only production build assets are copied. The portal continues to use the same-origin `/v1/*` API with a scoped credential in memory; packaging does not enable merchant signup, pricing, or dispatch.
+- `/courier-app/` serves the courier PWA without the Figma demo. The manifest and service worker stay under that path; only same-origin static app files are cached. The same-origin `/courier/v1/*` API never goes through the worker cache. Hosting the shell does not issue a courier identity or enable dispatch.
 - API, health, and static console responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: strict-origin-when-cross-origin`; automated tests check the health responses.
 
 ## Owner-supplied Stage prerequisites

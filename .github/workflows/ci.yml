@@ -123,6 +123,20 @@ jobs:
               test "$(curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' "$base/v1/branches")" = '401'
               test "$(curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' "$base/merchant/v1/branches")" = '404'
               echo "PASS: same-origin merchant shell and built JS; anonymous branch API remains denied"
+              courier_html="$(curl --fail --silent --show-error --max-time 10 "$base/courier-app/")"
+              grep -q '<title>مونو پیک</title>' <<<"$courier_html"
+              grep -q 'href="/courier-app/manifest.webmanifest"' <<<"$courier_html"
+              courier_js="$(sed -nE 's#.*src="(/courier-app/assets/[a-zA-Z0-9._-]+\.js)".*#\1#p' <<<"$courier_html" | head -n1)"
+              test -n "$courier_js"
+              curl --fail --silent --show-error --max-time 10 --output /dev/null "$base$courier_js"
+              curl -fsS --max-time 10 "$base/courier-app/manifest.webmanifest" | jq -e \
+                '.scope == "./" and .start_url == "./" and ([.icons[].src | startswith("./")] | all)' >/dev/null
+              curl -fsS --max-time 10 "$base/courier-app/sw.js" | grep -q 'mono-courier-static:'
+              curl -fsS --max-time 10 "$base/courier-app/icon-192.png" --output /dev/null
+              test "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$base/sw.js")" = '404'
+              test "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$base/courier-app/figma/avatar.svg")" = '404'
+              test "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$base/courier/v1/session")" = '401'
+              echo "PASS: scoped courier shell, manifest and worker; root worker absent and session API denied"
               exit 0
             fi
             sleep 1

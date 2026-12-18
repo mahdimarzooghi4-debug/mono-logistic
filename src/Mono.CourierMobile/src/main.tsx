@@ -1,7 +1,7 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 
-const demo = new URLSearchParams(window.location.search).get('demo') === '1'
+const demo = import.meta.env.VITE_COURIER_DEMO_ENABLED !== 'false' && new URLSearchParams(window.location.search).get('demo') === '1'
 const root = ReactDOM.createRoot(document.getElementById('root')!)
 
 async function start() {
@@ -18,7 +18,7 @@ void start()
 
 if (!demo && import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    void navigator.serviceWorker.register('/sw.js').catch(error => {
+    void navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`, { scope: import.meta.env.BASE_URL }).catch(error => {
       console.error('Mono Courier service worker registration failed', error)
     })
   }, { once: true })
